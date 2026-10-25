@@ -10,14 +10,10 @@ datasource db {
 
 enum RideStatus {
   REQUESTED
-  MATCHING
   ACCEPTED
-  DRIVER_ARRIVING
-  ARRIVED
   IN_PROGRESS
   COMPLETED
   CANCELLED
-  EXPIRED
 }
 
 enum PaymentMethod {
@@ -33,13 +29,6 @@ enum PaymentStatus {
   CANCELLED
   REFUNDED
   PARTIALLY_REFUNDED
-}
-
-enum LedgerEntryType {
-  CASH_COMMISSION
-  STRIPE_EARNING
-  PAYOUT
-  ADJUSTMENT
 }
 
 model User {
@@ -74,6 +63,7 @@ model Driver {
   rides    Ride[]
   payments Payment[]
   ratings  ratings[]
+  vehicle  Vehicle?
 }
 
 model Ride {
@@ -156,3 +146,24 @@ model ratings {
   rider  User   @relation(fields: [riderId], references: [id])
   driver Driver @relation(fields: [driverId], references: [id])
 }
+
+enum VehicleApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model Vehicle {
+  id             String                @id @default(uuid()) @db.Uuid
+  driverId       String                @unique @db.Uuid
+  make           String
+  model          String
+  color          String
+  plateNumber    String                @unique
+  approvalStatus VehicleApprovalStatus @default(PENDING)
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  driver Driver @relation(fields: [driverId], references: [id])
+}
+
