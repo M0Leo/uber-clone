@@ -1,0 +1,158 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum RideStatus {
+  REQUESTED
+  MATCHING
+  ACCEPTED
+  DRIVER_ARRIVING
+  ARRIVED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  EXPIRED
+}
+
+enum PaymentMethod {
+  CASH
+  STRIPE
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum LedgerEntryType {
+  CASH_COMMISSION
+  STRIPE_EARNING
+  PAYOUT
+  ADJUSTMENT
+}
+
+model User {
+  id       String  @id @default(uuid()) @db.Uuid
+  fullName String
+  email    String  @unique
+  phone    String  @unique
+  photoUrl String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  driver   Driver?
+  rides    Ride[]
+  payments Payment[]
+  ratings  ratings[]
+}
+
+model Driver {
+  id                 String    @id @default(uuid()) @db.Uuid
+  userId             String    @unique @db.Uuid
+  licenseNumber      String
+  isOnline           Boolean   @default(false)
+  isAvailable        Boolean   @default(false)
+  rating             Decimal   @default(0) @db.Decimal(3, 2)
+  totalRides         Int       @default(0)
+  currentLatitude    Decimal?  @db.Decimal(10, 8)
+  currentLongitude   Decimal?  @db.Decimal(11, 8)
+  lastLocationUpdate DateTime?
+
+  user     User      @relation(fields: [userId], references: [id])
+  rides    Ride[]
+  payments Payment[]
+  ratings  ratings[]
+}
+
+model Ride {
+  id       String     @id @default(uuid()) @db.Uuid
+  riderId  String     @db.Uuid
+  driverId String?    @db.Uuid
+  status   RideStatus @default(REQUESTED)
+
+  pickupLatitude  Decimal @db.Decimal(10, 8)
+  pickupLongitude Decimal @db.Decimal(11, 8)
+  pickupAddress   String
+
+  dropoffLatitude  Decimal @db.Decimal(10, 8)
+  dropoffLongitude Decimal @db.Decimal(11, 8)
+  dropoffAddress   String
+
+  estimatedDistance Decimal @db.Decimal(10, 2)
+  estimatedDuration Int
+  estimatedFare     Decimal @db.Decimal(10, 2)
+
+  actualDistance  Decimal? @db.Decimal(10, 2)
+  actualDuration  Int?
+  finalFare       Decimal? @db.Decimal(10, 2)
+  surgeMultiplier Decimal  @default(1.00) @db.Decimal(3, 2)
+
+  requestedAt        DateTime  @default(now())
+  acceptedAt         DateTime?
+  startedAt          DateTime?
+  cancelledAt        DateTime?
+  cancellationReason String?
+
+  rating   Int?
+  feedback String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  rider    User      @relation(fields: [riderId], references: [id])
+  driver   Driver?   @relation(fields: [driverId], references: [id])
+  payments Payment[]
+  ratings  ratings[]
+}
+
+model Payment {
+  id       String @id @default(uuid()) @db.Uuid
+  rideId   String @db.Uuid
+  riderId  String @db.Uuid
+  driverId String @db.Uuid
+
+  amount         Decimal @db.Decimal(10, 2)
+  currency       String  @default("EGP")
+  commission     Decimal @db.Decimal(10, 2)
+  driverEarnings Decimal @db.Decimal(10, 2)
+
+  method PaymentMethod
+  status PaymentStatus @default(PENDING)
+
+  stripePaymentIntentId String?   @unique
+  failureReason         String?
+  processedAt           DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  ride   Ride   @relation(fields: [rideId], references: [id])
+  rider  User   @relation(fields: [riderId], references: [id])
+  driver Driver @relation(fields: [driverId], references: [id])
+}
+
+model ratings {
+  id       String @id @default(uuid()) @db.Uuid
+  rideId   String @db.Uuid
+  riderId  String @db.Uuid
+  driverId String @db.Uuid
+
+  rating   Decimal @db.Decimal(10, 2)
+  feedback String?
+
+  ride   Ride   @relation(fields: [rideId], references: [id])
+  rider  User   @relation(fields: [riderId], references: [id])
+  driver Driver @relation(fields: [driverId], references: [id])
+}
