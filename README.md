@@ -21,6 +21,11 @@ npm run build
 npm run typecheck
 ```
 
+## Documentation
+
+- [API reference](docs/API.md) — implemented endpoints, the full planned API
+  contract, authentication, error format, and Prisma data model.
+
 ## Using the shared package
 
 Add types/constants in `packages/shared/src`, export from `index.ts`, then:

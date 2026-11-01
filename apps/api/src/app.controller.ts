@@ -1,12 +1,14 @@
-import { Controller, Get, Post } from "@nestjs/common";
+import { Controller, Get } from "@nestjs/common";
+import { Public } from "./auth/decorators/public.decorator";
 import { AppService } from "./app.service";
 
 @Controller()
 export class AppController {
-  constructor(private readonly appService: AppService) { }
+  constructor(private readonly appService: AppService) {}
 
+  @Public()
   @Get()
-  async getto() {
-    return;
+  getHealth() {
+    return { status: "ok" };
   }
 }

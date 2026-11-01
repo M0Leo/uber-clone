@@ -8,6 +8,11 @@ datasource db {
   provider = "postgresql"
 }
 
+enum UserRole {
+  RIDER
+  DRIVER
+  ADMIN
+}
 enum RideStatus {
   REQUESTED
   ACCEPTED
@@ -32,11 +37,14 @@ enum PaymentStatus {
 }
 
 model User {
-  id       String  @id @default(uuid()) @db.Uuid
-  fullName String
-  email    String  @unique
-  phone    String  @unique
-  photoUrl String?
+  id                 String   @id @default(uuid()) @db.Uuid
+  fullName           String
+  email              String   @unique
+  phone              String   @unique
+  photoUrl           String?
+  password           String
+  role               UserRole @default(RIDER)
+  hashedRefreshToken String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
