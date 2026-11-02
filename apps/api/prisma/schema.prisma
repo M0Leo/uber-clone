@@ -13,6 +13,7 @@ enum UserRole {
   DRIVER
   ADMIN
 }
+
 enum RideStatus {
   REQUESTED
   ACCEPTED
@@ -75,10 +76,12 @@ model Driver {
 }
 
 model Ride {
-  id       String     @id @default(uuid()) @db.Uuid
-  riderId  String     @db.Uuid
-  driverId String?    @db.Uuid
-  status   RideStatus @default(REQUESTED)
+  id            String        @id @default(uuid()) @db.Uuid
+  riderId       String        @db.Uuid
+  driverId      String?       @db.Uuid
+  status        RideStatus    @default(REQUESTED)
+  paymentMethod PaymentMethod @default(CASH)
+  currency      String        @default("EGP")
 
   pickupLatitude  Decimal @db.Decimal(10, 8)
   pickupLongitude Decimal @db.Decimal(11, 8)
@@ -100,6 +103,7 @@ model Ride {
   requestedAt        DateTime  @default(now())
   acceptedAt         DateTime?
   startedAt          DateTime?
+  completedAt        DateTime?
   cancelledAt        DateTime?
   cancellationReason String?
 
@@ -113,6 +117,9 @@ model Ride {
   driver   Driver?   @relation(fields: [driverId], references: [id])
   payments Payment[]
   ratings  ratings[]
+
+  @@index([status, pickupLatitude, pickupLongitude])
+  @@index([driverId, status])
 }
 
 model Payment {
@@ -139,6 +146,8 @@ model Payment {
   ride   Ride   @relation(fields: [rideId], references: [id])
   rider  User   @relation(fields: [riderId], references: [id])
   driver Driver @relation(fields: [driverId], references: [id])
+
+  @@unique([rideId])
 }
 
 model ratings {
@@ -147,12 +156,16 @@ model ratings {
   riderId  String @db.Uuid
   driverId String @db.Uuid
 
-  rating   Decimal @db.Decimal(10, 2)
-  feedback String?
+  rating    Decimal  @db.Decimal(10, 2)
+  feedback  String?
+  createdAt DateTime @default(now())
 
   ride   Ride   @relation(fields: [rideId], references: [id])
   rider  User   @relation(fields: [riderId], references: [id])
   driver Driver @relation(fields: [driverId], references: [id])
+
+  @@unique([rideId, riderId])
+  @@index([driverId, createdAt])
 }
 
 enum VehicleApprovalStatus {
@@ -174,4 +187,3 @@ model Vehicle {
 
   driver Driver @relation(fields: [driverId], references: [id])
 }
-
