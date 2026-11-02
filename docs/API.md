@@ -3,20 +3,21 @@
 This is the API-first contract for the NestJS API in [`apps/api`](../apps/api).
 It has two parts:
 
-- **Implemented** — authentication and profile management, matching the code
-  today.
-- **Planned** — the full target surface for drivers, vehicles, rides, payments,
-  ratings, and administration. These endpoints are the implementation backlog;
-  none of them exist yet.
+- **Implemented** — authentication, profile management, and the driver
+  workspace (profile, status, location, nearby requests, ride history,
+  earnings, and ratings), matching the code today.
+- **Planned** — the remaining target surface for vehicles, rides, payments, and
+  administration. These endpoints are the implementation backlog.
 
-Each planned endpoint lists its role, request/response contract, state
-transitions, and any Prisma fields it needs. Schema gaps are collected in
+Each endpoint lists its role, request/response contract, state transitions, and
+any Prisma fields it needs. Schema gaps are collected in
 [Required schema changes](#required-schema-changes).
 
 - **Base URL:** `http://localhost:4000` (`PORT` overrides, default `4000`)
 - **Content type:** `application/json`
 - **CORS:** allows `WEB_ORIGIN` (default `http://localhost:3000`) with credentials
 - **Database:** PostgreSQL, accessed through Prisma 7 (`@prisma/adapter-pg`)
+- **OpenAPI:** [`openapi.yml`](openapi.yml) — import into Bruno, Postman, Insomnia, or Swagger UI
 
 ## Contents
 
@@ -25,7 +26,7 @@ transitions, and any Prisma fields it needs. Schema gaps are collected in
 - [Endpoint summary](#endpoint-summary)
 - [Implemented endpoints](#implemented-endpoints)
 - [Data model (Prisma)](#data-model-prisma)
-- [Target API contract (planned)](#target-api-contract-planned)
+- [Target API contract](#target-api-contract)
   - [API conventions](#api-conventions)
   - [Shared response objects](#shared-response-objects)
   - [Endpoint catalogue](#endpoint-catalogue)
@@ -131,8 +132,8 @@ details:
 | `400 Bad Request` | Body failed Zod validation; incorrect current password |
 | `401 Unauthorized` | Missing/invalid access token; invalid credentials; invalid, expired, or revoked refresh token |
 | `403 Forbidden` | Authenticated but role is not allowed (roles guard) |
-| `404 Not Found` | User no longer exists |
-| `409 Conflict` | Email or phone already registered |
+| `404 Not Found` | User or driver profile no longer exists |
+| `409 Conflict` | Email/phone already registered; driver profile already exists; driver cannot go online or receive requests without an approved vehicle |
 | `500 Internal Server Error` | Unexpected database/server failure |
 
 ---
@@ -149,6 +150,17 @@ details:
 | `GET` | `/auth/me` | Bearer | Get the current user's profile |
 | `PATCH` | `/auth/me` | Bearer | Update the current user's profile |
 | `POST` | `/auth/change-password` | Bearer | Change password and revoke all sessions |
+| `POST` | `/drivers` | `DRIVER` | Create own driver profile |
+| `GET` | `/drivers/me` | `DRIVER` | Get own driver profile |
+| `PATCH` | `/drivers/me` | `DRIVER` | Update own driver profile |
+| `PATCH` | `/drivers/me/status` | `DRIVER` | Go online/offline and available/unavailable |
+| `PUT` | `/drivers/me/location` | `DRIVER` | Publish current location |
+| `GET` | `/drivers/me/ride-requests` | `DRIVER` | List nearby open ride requests |
+| `GET` | `/drivers/me/rides` | `DRIVER` | Own ride history |
+| `GET` | `/drivers/me/earnings` | `DRIVER` | Earnings summary |
+| `GET` | `/drivers/me/ratings` | `DRIVER` | Ratings received |
+| `GET` | `/drivers/:driverId` | Bearer | Public driver profile |
+| `GET` | `/drivers/:driverId/ratings` | Bearer | Public driver ratings |
 
 > "Public" routes still accept and ignore an access token. "Bearer" routes
 > require `Authorization: Bearer <accessToken>`.
@@ -670,11 +682,12 @@ Relations: `driver Driver`.
 
 ---
 
-## Target API contract (planned)
+## Target API contract
 
-This section defines the API surface to build next. **Planned** endpoints return
-`404` until implemented; the implemented auth contract above does not change.
-The design follows the existing NestJS/Zod/Prisma structure and the models in
+This section defines the API surface. Driver endpoints are implemented; the
+remaining **Planned** endpoints return `404` until implemented, and the
+implemented auth contract above does not change. The design follows the existing
+NestJS/Zod/Prisma structure and the models in
 [`schema.prisma`](../apps/api/prisma/schema.prisma).
 
 ### API conventions
@@ -881,21 +894,16 @@ type Rating = {
 
 #### Implemented
 
-| Method | Path | Auth | Purpose |
-| --- | --- | --- | --- |
-| `GET` | `/` | Public | Health check |
-| `POST` | `/auth/register` | Public | Register and start a session |
-| `POST` | `/auth/login` | Public | Log in |
-| `POST` | `/auth/refresh` | Public | Rotate tokens |
-| `POST` | `/auth/logout` | Public | Revoke session |
-| `GET` | `/auth/me` | Bearer | Own profile |
-| `PATCH` | `/auth/me` | Bearer | Update own profile |
-| `POST` | `/auth/change-password` | Bearer | Change password |
-
-#### Planned
-
-| ID | Method | Path | Role | Purpose |
+| ID | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- | --- |
+| — | `GET` | `/` | Public | Health check |
+| — | `POST` | `/auth/register` | Public | Register and start a session |
+| — | `POST` | `/auth/login` | Public | Log in |
+| — | `POST` | `/auth/refresh` | Public | Rotate tokens |
+| — | `POST` | `/auth/logout` | Public | Revoke session |
+| — | `GET` | `/auth/me` | Bearer | Own profile |
+| — | `PATCH` | `/auth/me` | Bearer | Update own profile |
+| — | `POST` | `/auth/change-password` | Bearer | Change password |
 | D1 | `POST` | `/drivers` | `DRIVER` | Create driver profile |
 | D2 | `GET` | `/drivers/me` | `DRIVER` | Get own driver profile |
 | D3 | `PATCH` | `/drivers/me` | `DRIVER` | Update own driver profile |
@@ -905,8 +913,13 @@ type Rating = {
 | D7 | `GET` | `/drivers/me/rides` | `DRIVER` | Own ride history |
 | D8 | `GET` | `/drivers/me/earnings` | `DRIVER` | Earnings summary |
 | D9 | `GET` | `/drivers/me/ratings` | `DRIVER` | Ratings received |
-| D10 | `GET` | `/drivers/:driverId` | Auth | Public driver profile |
-| D11 | `GET` | `/drivers/:driverId/ratings` | Auth | Public driver ratings |
+| D10 | `GET` | `/drivers/:driverId` | Bearer | Public driver profile |
+| D11 | `GET` | `/drivers/:driverId/ratings` | Bearer | Public driver ratings |
+
+#### Planned
+
+| ID | Method | Path | Role | Purpose |
+| --- | --- | --- | --- | --- |
 | V1 | `POST` | `/drivers/me/vehicle` | `DRIVER` | Register a vehicle |
 | V2 | `GET` | `/drivers/me/vehicle` | `DRIVER` | Get own vehicle |
 | V3 | `PATCH` | `/drivers/me/vehicle` | `DRIVER` | Update own vehicle |
@@ -947,7 +960,8 @@ type Rating = {
 | AD15 | `GET` | `/admin/stats/overview` | `ADMIN` | Dashboard totals |
 | AD16 | `GET` | `/admin/stats/revenue` | `ADMIN` | Revenue time series |
 
-**50 planned endpoints** across drivers, vehicles, rides, payments, and admin.
+
+**39 planned endpoints** across vehicles, rides, payments, and admin.
 
 ---
 
@@ -960,7 +974,7 @@ when the caller has no driver profile.
 
 #### D1 — `POST /drivers`
 
-**Role:** `DRIVER` · **Status:** Planned
+**Role:** `DRIVER` · **Status:** Implemented
 
 Create the authenticated user's driver profile.
 
@@ -979,7 +993,7 @@ false`, `isAvailable: false`, `rating: "0.00"`, `totalRides: 0`.
 
 #### D2 — `GET /drivers/me`
 
-**Role:** `DRIVER` · **Status:** Planned
+**Role:** `DRIVER` · **Status:** Implemented
 
 Returns the caller's `DriverProfile`, including `vehicle` and `user`.
 
@@ -989,7 +1003,7 @@ Returns the caller's `DriverProfile`, including `vehicle` and `user`.
 
 #### D3 — `PATCH /drivers/me`
 
-**Role:** `DRIVER` · **Status:** Planned
+**Role:** `DRIVER` · **Status:** Implemented
 
 **Request body** (at least one field)
 
@@ -1003,7 +1017,7 @@ Returns the caller's `DriverProfile`, including `vehicle` and `user`.
 
 #### D4 — `PATCH /drivers/me/status`
 
-**Role:** `DRIVER` · **Status:** Planned
+**Role:** `DRIVER` · **Status:** Implemented
 
 Toggle online/available state.
 
@@ -1030,7 +1044,7 @@ Toggle online/available state.
 
 #### D5 — `PUT /drivers/me/location`
 
-**Role:** `DRIVER` · **Status:** Planned
+**Role:** `DRIVER` · **Status:** Implemented
 
 Publish the driver's current position. Called periodically by the driver app
 while online.
@@ -1058,7 +1072,7 @@ Updates `currentLatitude`, `currentLongitude`, and `lastLocationUpdate`.
 
 #### D6 — `GET /drivers/me/ride-requests`
 
-**Role:** `DRIVER` · **Status:** Planned
+**Role:** `DRIVER` · **Status:** Implemented
 
 List open `REQUESTED` rides near the driver, nearest pickup first. This is the
 polling fallback; the realtime `ride:offer` event pushes the same data.
@@ -1093,14 +1107,15 @@ polling fallback; the realtime `ride:offer` event pushes the same data.
 ```
 
 **Rules:** driver must be online, available, and have an approved vehicle,
-otherwise `409 DRIVER_NOT_AVAILABLE`. Nearby search needs a geospatial index;
-see [Required schema changes](#required-schema-changes).
+otherwise `409 DRIVER_NOT_AVAILABLE`. Nearby search uses a bounding-box index;
+PostGIS is still recommended at larger scale. See
+[Required schema changes](#required-schema-changes).
 
 ---
 
 #### D7 — `GET /drivers/me/rides`
 
-**Role:** `DRIVER` · **Status:** Planned
+**Role:** `DRIVER` · **Status:** Implemented
 
 Ride history for the assigned driver.
 
@@ -1113,7 +1128,7 @@ Ride history for the assigned driver.
 
 #### D8 — `GET /drivers/me/earnings`
 
-**Role:** `DRIVER` · **Status:** Planned
+**Role:** `DRIVER` · **Status:** Implemented
 
 Earnings derived from `Payment.driverEarnings`, `commission`, and `amount`.
 
@@ -1150,7 +1165,7 @@ of this contract yet.
 
 #### D9 — `GET /drivers/me/ratings`
 
-**Role:** `DRIVER` · **Status:** Planned
+**Role:** `DRIVER` · **Status:** Implemented
 
 Ratings received, newest first.
 
@@ -1162,7 +1177,7 @@ Ratings received, newest first.
 
 #### D10 — `GET /drivers/:driverId`
 
-**Role:** Any authenticated user · **Status:** Planned
+**Role:** Any authenticated user · **Status:** Implemented
 
 Safe public profile shown to a rider once a driver is assigned. Never returns
 email, phone, license number, or refresh-token data.
@@ -1175,7 +1190,7 @@ email, phone, license number, or refresh-token data.
 
 #### D11 — `GET /drivers/:driverId/ratings`
 
-**Role:** Any authenticated user · **Status:** Planned
+**Role:** Any authenticated user · **Status:** Implemented
 
 **Query:** `page`, `limit`.
 
@@ -1978,19 +1993,19 @@ fallbacks.
 
 ## Required schema changes
 
-These are the gaps between the current Prisma schema and the target contract.
-"Required" means an endpoint cannot be implemented correctly without it;
-"Recommended" means the API works but data integrity or reporting suffers.
+The driver support migration (`20261101000000_add_driver_support`) implements
+`Ride.completedAt`, `Ride.paymentMethod`, `Ride.currency`, `ratings.createdAt`,
+the `ratings (rideId, riderId)` and `Payment.rideId` unique keys, and a
+bounding-box B-tree index on ride pickup coordinates. PostGIS is still
+recommended for nearby search at scale.
+
+These are the remaining gaps between the current Prisma schema and the target
+contract. "Required" means an endpoint cannot be implemented correctly without
+it; "Recommended" means the API works but data integrity or reporting suffers.
 
 | Change | Why | Endpoints | Priority |
 | --- | --- | --- | --- |
-| `Ride.completedAt DateTime?` | No completion timestamp exists today | R8, R5, AD11, receipts | Required |
-| `Ride.paymentMethod PaymentMethod` | The ride must remember whether the rider chose cash or card; `Payment.driverId` is required, so a payment cannot be created at request time | R2, R8, P3, P5 | Required |
-| `Ride.currency String @default("EGP")` | Fares are stored without a currency | R1, R2, R8 | Required |
-| `ratings @@unique([rideId, riderId])` | Enforces one rating per rider per ride | R11 | Required |
-| `ratings.createdAt DateTime @default(now())` | Needed for sorting/display | R11, D9, D11 | Required |
-| `Payment @@unique([rideId])` | R8 can otherwise create duplicate payments | R8, P3, P5 | Required |
-| Geospatial index on `Ride` pickup coordinates (PostGIS `geography(Point)` + GiST recommended) | Nearby-request search and future matching | D6 | Required for scale |
+| Geospatial index on `Ride` pickup coordinates (PostGIS `geography(Point)` + GiST recommended) | Nearby-request search and future matching; the current B-tree covers the bounding box but not true distance indexing | D6 | Partial |
 | `Payment.refundedAmount Decimal?` | `PARTIALLY_REFUNDED` cannot record how much was returned | P6 | Required |
 | `Vehicle.rejectionReason String?` | Admin rejection feedback has nowhere to live | AD9 | Recommended |
 | `Ride.cancelledBy` enum (`RIDER`, `DRIVER`, `ADMIN`, `SYSTEM`) | Distinguish cancellation actors | R9, AD12 | Recommended |
@@ -2034,23 +2049,25 @@ implementation. The current document makes the assumption noted in each row.
 | --- | --- | --- | --- |
 | Health | — | `GET /` | — |
 | User / auth | `User` | 7 — `/auth/*` | — |
-| Driver | `Driver` | No | 11 — D1–D11 |
+| Driver | `Driver` | 11 — D1–D11 | — |
 | Vehicle | `Vehicle` | No | 4 — V1–V4 |
 | Ride | `Ride` | No | 12 — R1–R12 |
 | Payment | `Payment` | No | 7 — P1–P7 |
-| Rating | `ratings` | No | Covered by R11/R12/D9/D11 |
+| Rating | `ratings` | D9, D11 | R11, R12 |
 | Admin | all | No | 16 — AD1–AD16 |
 
-**8 endpoints are implemented and 50 are planned.**
+**19 endpoints are implemented and 39 are planned.**
 
 Supporting pieces that already exist for future routes:
 
 - Global `JwtAuthGuard` — every route is protected unless marked `@Public()`.
-- `RolesGuard` and `@Roles(...)` — exists but no route uses it yet.
+- `RolesGuard` and `@Roles(...)` — used by the driver routes.
+- `DomainException` — adds documented machine-readable error codes.
 - `ZodValidationPipe` — reusable body/query/param validation with structured
   `400` responses.
 - `PrismaService` — global module, connects with the `pg` adapter.
 - `@CurrentUser()` — injects `{ id, email, role }` from the access token.
+- Jest + ts-jest — driver service unit tests with a mocked Prisma client.
 
 When adding routes for the remaining resources, keep the existing conventions:
 `@Controller("<resource>")`, Zod schemas per DTO, `PublicUser`-style explicit
@@ -2106,17 +2123,17 @@ Planned configuration for the target contract:
   above. PostgreSQL cannot easily remove enum values, so the database may
   accept values the client does not know about. Reconcile this before building
   ride status transitions.
-- **The target contract is blocked on schema gaps.** `Ride` has no
-  `completedAt`, `paymentMethod`, or `currency`; `Payment.rideId` is not unique;
-  `ratings` lacks a unique key and timestamps; and nearby-request search has no
-  geospatial index. See [Required schema changes](#required-schema-changes).
+- **Some target-contract schema gaps remain.** The driver migration added ride
+  completion/payment/currency fields, rating timestamps and uniqueness, payment
+  uniqueness, and a bounding-box ride index. PostGIS, refund amounts, vehicle
+  rejection reasons, and cancellation metadata are still missing. See
+  [Required schema changes](#required-schema-changes).
 - **Duplicated rating fields.** `Ride` has denormalized `rating`/`feedback`
   columns while the `ratings` table stores the same information. The target
   contract treats `ratings` as authoritative and the ride columns as a cache.
-- **No rating constraints.** `ratings` has no `(rideId, riderId)` unique
-  constraint, no timestamps, and no check on the rating range.
-- **No payment uniqueness.** `Payment.rideId` is not unique, although the
-  business model implies one payment per ride.
+- **Rating range is application-only.** `ratings` now has a unique
+  `(rideId, riderId)` key and `createdAt`, but the database does not enforce the
+  1–5 range.
 - **No idempotency or realtime infrastructure yet.** There is no idempotency-key
   store for R2/P3, and live tracking currently requires the planned WebSocket
   channel or polling R10.

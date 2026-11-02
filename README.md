@@ -25,6 +25,9 @@ npm run typecheck
 
 - [API reference](docs/API.md) — implemented endpoints, the full planned API
   contract, authentication, error format, and Prisma data model.
+- [OpenAPI document](docs/openapi.yml) — OpenAPI 3.0 specification for the full
+  API, including implemented and planned endpoints. Import it into Bruno,
+  Postman, Insomnia, or Swagger UI.
 
 ## Using the shared package
 

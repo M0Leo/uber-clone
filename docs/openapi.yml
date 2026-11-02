@@ -1,0 +1,3731 @@
+openapi: 3.0.3
+info:
+  title: Uber Clone API
+  version: 1.0.0
+  description: |
+    Complete API contract for the Uber Clone NestJS API.
+
+    - **Implemented:** authentication, profile management, and the driver
+      workspace (D1-D11).
+    - **Planned:** vehicles (V1-V4), rides (R1-R12), payments (P1-P7), and
+      administration (AD1-AD16).
+
+    Operations are marked with `x-implementation-status` and, where applicable,
+    `x-endpoint-id` from `docs/API.md`. All protected operations use
+    `Authorization: Bearer <accessToken>`. Money values are decimal strings
+    such as `"42.50"`; timestamps are ISO-8601 UTC strings.
+  contact:
+    name: API Team
+servers:
+  - url: http://localhost:4000
+    description: Local development server
+tags:
+  - name: Health
+    description: Service health.
+  - name: Auth
+    description: Registration, login, token refresh, profile, and password.
+  - name: Drivers
+    description: Driver profile, availability, location, ride requests, history, earnings, and ratings.
+  - name: Vehicles
+    description: The driver's single vehicle and its approval state.
+  - name: Rides
+    description: Fare estimates, ride requests, the ride lifecycle, tracking, and ratings.
+  - name: Payments
+    description: Cash and Stripe payments, refunds, and the Stripe webhook.
+  - name: Admin
+    description: User, driver, vehicle, ride, payment, and statistics administration.
+security:
+  - bearerAuth: []
+paths:
+  /:
+    get:
+      tags:
+        - Health
+      summary: Health check
+      description: Returns a simple service health response.
+      operationId: healthCheck
+      x-endpoint-id: HEALTH
+      x-implementation-status: implemented
+      x-required-role: Public
+      security: []
+      responses:
+        '200':
+          description: Service is healthy.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /auth/register:
+    post:
+      tags:
+        - Auth
+      summary: Register a rider or driver
+      description: |
+        Creates a `RIDER` or `DRIVER` account, issues an access/refresh token
+        pair, and sets the `refreshToken` httpOnly cookie. Admins cannot
+        self-register.
+      operationId: register
+      x-endpoint-id: AUTH_REGISTER
+      x-implementation-status: implemented
+      x-required-role: Public
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Account created and session started.
+          headers:
+            Set-Cookie:
+              description: The rotated refresh token cookie.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /auth/login:
+    post:
+      tags:
+        - Auth
+      summary: Log in
+      description: Authenticates with email and password and starts a new session.
+      operationId: login
+      x-endpoint-id: AUTH_LOGIN
+      x-implementation-status: implemented
+      x-required-role: Public
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated. A fresh token pair is returned and the refresh cookie is set.
+          headers:
+            Set-Cookie:
+              description: The rotated refresh token cookie.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /auth/refresh:
+    post:
+      tags:
+        - Auth
+      summary: Rotate the token pair
+      description: |
+        Exchanges a refresh token for a new access/refresh pair. The refresh
+        token is read from the `refreshToken` cookie first, then from the
+        optional request body.
+      operationId: refresh
+      x-endpoint-id: AUTH_REFRESH
+      x-implementation-status: implemented
+      x-required-role: Public
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Tokens rotated.
+          headers:
+            Set-Cookie:
+              description: The rotated refresh token cookie.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /auth/logout:
+    post:
+      tags:
+        - Auth
+      summary: Log out
+      description: |
+        Revokes the current refresh token and clears the cookie. The endpoint is
+        public because the refresh token itself is the credential; a missing or
+        invalid token still succeeds.
+      operationId: logout
+      x-endpoint-id: AUTH_LOGOUT
+      x-implementation-status: implemented
+      x-required-role: Public
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Session revoked.
+          headers:
+            Set-Cookie:
+              description: The refresh token cookie is cleared.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /auth/me:
+    get:
+      tags:
+        - Auth
+      summary: Get the current user
+      operationId: getMe
+      x-endpoint-id: AUTH_ME
+      x-implementation-status: implemented
+      x-required-role: Bearer
+      responses:
+        '200':
+          description: The authenticated user's public profile.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicUser'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    patch:
+      tags:
+        - Auth
+      summary: Update the current user
+      description: |
+        Updates the caller's name, phone, or photo URL. At least one field is
+        required. Email and role cannot be changed here.
+      operationId: updateMe
+      x-endpoint-id: AUTH_UPDATE_ME
+      x-implementation-status: implemented
+      x-required-role: Bearer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+      responses:
+        '200':
+          description: Updated public user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /auth/change-password:
+    post:
+      tags:
+        - Auth
+      summary: Change the password
+      description: |
+        Changes the authenticated user's password and clears the stored refresh
+        token, signing every session out.
+      operationId: changePassword
+      x-endpoint-id: AUTH_CHANGE_PASSWORD
+      x-implementation-status: implemented
+      x-required-role: Bearer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '200':
+          description: Password changed and all sessions revoked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /drivers:
+    post:
+      tags:
+        - Drivers
+      summary: Create the driver profile (D1)
+      description: Creates the authenticated `DRIVER` user's driver profile.
+      operationId: createDriver
+      x-endpoint-id: D1
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDriverRequest'
+      responses:
+        '201':
+          description: Driver profile created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverProfile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /drivers/me:
+    get:
+      tags:
+        - Drivers
+      summary: Get my driver profile (D2)
+      description: Returns the caller's driver profile, including the vehicle and user.
+      operationId: getMyDriverProfile
+      x-endpoint-id: D2
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      responses:
+        '200':
+          description: The caller's driver profile.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverProfile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    patch:
+      tags:
+        - Drivers
+      summary: Update my driver profile (D3)
+      description: Updates the caller's driver profile. At least one field is required.
+      operationId: updateMyDriverProfile
+      x-endpoint-id: D3
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDriverRequest'
+      responses:
+        '200':
+          description: Updated driver profile.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverProfile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /drivers/me/status:
+    patch:
+      tags:
+        - Drivers
+      summary: Go online or offline (D4)
+      description: |
+        Toggles the driver's online/available state. Going online requires an
+        `APPROVED` vehicle. Going offline forces availability to false. A driver
+        with an active ride may go offline but remains unavailable until the
+        ride ends.
+      operationId: updateDriverStatus
+      x-endpoint-id: D4
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DriverStatusRequest'
+      responses:
+        '200':
+          description: Updated driver profile.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverProfile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /drivers/me/location:
+    put:
+      tags:
+        - Drivers
+      summary: Publish the driver's location (D5)
+      description: Stores the driver's current position. The app calls this periodically while online.
+      operationId: updateDriverLocation
+      x-endpoint-id: D5
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DriverLocationRequest'
+      responses:
+        '200':
+          description: Stored location.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverLocation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /drivers/me/ride-requests:
+    get:
+      tags:
+        - Drivers
+      summary: List nearby ride requests (D6)
+      description: |
+        Lists open `REQUESTED` rides near the driver, nearest pickup first.
+        This is the polling fallback for the realtime `ride:offer` event. The
+        driver must be online, available, and have an approved vehicle.
+      operationId: listDriverRideRequests
+      x-endpoint-id: D6
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      parameters:
+        - name: latitude
+          in: query
+          required: true
+          description: Driver's current latitude.
+          schema:
+            type: number
+            format: double
+            minimum: -90
+            maximum: 90
+        - name: longitude
+          in: query
+          required: true
+          description: Driver's current longitude.
+          schema:
+            type: number
+            format: double
+            minimum: -180
+            maximum: 180
+        - name: radiusKm
+          in: query
+          required: false
+          description: Search radius in kilometres.
+          schema:
+            type: number
+            format: double
+            default: 5
+            maximum: 20
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of requests to return.
+          schema:
+            type: integer
+            default: 20
+            maximum: 50
+            minimum: 1
+      responses:
+        '200':
+          description: Nearby open ride requests.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedRideRequests'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /drivers/me/rides:
+    get:
+      tags:
+        - Drivers
+      summary: List my assigned rides (D7)
+      description: Ride history for the assigned driver.
+      operationId: listDriverRides
+      x-endpoint-id: D7
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/RideStatus'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - name: sort
+          in: query
+          required: false
+          description: Allowed fields are `requestedAt`, `createdAt`, and `status`; append `:asc` or `:desc` for direction.
+          schema:
+            type: string
+            example: requestedAt:desc
+      responses:
+        '200':
+          description: Paginated driver ride history.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedRides'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /drivers/me/earnings:
+    get:
+      tags:
+        - Drivers
+      summary: Get my earnings summary (D8)
+      description: |
+        Earnings derived from payments. Totals use `SUCCEEDED` payments by
+        default. Payouts are not part of this contract.
+      operationId: getDriverEarnings
+      x-endpoint-id: D8
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      parameters:
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - name: granularity
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - day
+              - week
+              - month
+            default: day
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PaymentStatus'
+      responses:
+        '200':
+          description: Earnings totals and time series.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EarningsSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /drivers/me/ratings:
+    get:
+      tags:
+        - Drivers
+      summary: List my received ratings (D9)
+      description: Ratings received by the driver, newest first.
+      operationId: listMyDriverRatings
+      x-endpoint-id: D9
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated ratings received by the driver.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedRatings'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /drivers/{driverId}:
+    get:
+      tags:
+        - Drivers
+      summary: Get a public driver profile (D10)
+      description: |
+        Safe profile shown to a rider once a driver is assigned. Never returns
+        email, phone, license number, or refresh-token data.
+      operationId: getDriverPublicProfile
+      x-endpoint-id: D10
+      x-implementation-status: implemented
+      x-required-role: Bearer
+      parameters:
+        - $ref: '#/components/parameters/DriverId'
+      responses:
+        '200':
+          description: Public driver profile.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverPublicProfile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /drivers/{driverId}/ratings:
+    get:
+      tags:
+        - Drivers
+      summary: List a driver's public ratings (D11)
+      operationId: listDriverPublicRatings
+      x-endpoint-id: D11
+      x-implementation-status: implemented
+      x-required-role: Bearer
+      parameters:
+        - $ref: '#/components/parameters/DriverId'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated ratings received by the driver, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedRatings'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /drivers/me/vehicle:
+    post:
+      tags:
+        - Vehicles
+      summary: Register a vehicle (V1)
+      description: Registers the driver's single vehicle. New vehicles start as `PENDING`.
+      operationId: createVehicle
+      x-endpoint-id: V1
+      x-implementation-status: planned
+      x-required-role: DRIVER
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VehicleCreateRequest'
+      responses:
+        '201':
+          description: Vehicle registered with `PENDING` approval.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vehicle'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    get:
+      tags:
+        - Vehicles
+      summary: Get my vehicle (V2)
+      operationId: getMyVehicle
+      x-endpoint-id: V2
+      x-implementation-status: planned
+      x-required-role: DRIVER
+      responses:
+        '200':
+          description: The driver's vehicle.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vehicle'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    patch:
+      tags:
+        - Vehicles
+      summary: Update my vehicle (V3)
+      description: |
+        Updates the driver's vehicle. Changing any field resets approval to
+        `PENDING` and forces the driver offline and unavailable until an admin
+        re-approves it.
+      operationId: updateMyVehicle
+      x-endpoint-id: V3
+      x-implementation-status: planned
+      x-required-role: DRIVER
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VehicleUpdateRequest'
+      responses:
+        '200':
+          description: Updated vehicle.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vehicle'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    delete:
+      tags:
+        - Vehicles
+      summary: Remove my vehicle (V4)
+      description: Removes the vehicle and forces the driver offline and unavailable.
+      operationId: deleteMyVehicle
+      x-endpoint-id: V4
+      x-implementation-status: planned
+      x-required-role: DRIVER
+      responses:
+        '204':
+          description: Vehicle removed.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /rides/estimate:
+    post:
+      tags:
+        - Rides
+      summary: Estimate a fare (R1)
+      description: |
+        Stateless fare estimate. The server owns pricing; the client never
+        supplies a trusted fare. Estimates are advisory and R2 recalculates.
+      operationId: estimateRide
+      x-endpoint-id: R1
+      x-implementation-status: planned
+      x-required-role: RIDER
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EstimateRequest'
+      responses:
+        '200':
+          description: Fare, distance, duration, and surge estimate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FareEstimate'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /rides:
+    post:
+      tags:
+        - Rides
+      summary: Request a ride (R2)
+      description: |
+        Creates a ride request in `REQUESTED` status. A rider may have only one
+        non-terminal ride. The server recalculates distance, duration, fare, and
+        surge. Supports `Idempotency-Key`.
+      operationId: createRide
+      x-endpoint-id: R2
+      x-implementation-status: planned
+      x-required-role: RIDER
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRideRequest'
+      responses:
+        '201':
+          description: Ride requested.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ride'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    get:
+      tags:
+        - Rides
+      summary: List my rides (R4)
+      description: Role-scoped ride history. Riders see their rides; drivers see assigned rides.
+      operationId: listRides
+      x-endpoint-id: R4
+      x-implementation-status: planned
+      x-required-role: RIDER/DRIVER
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/RideStatus'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - name: sort
+          in: query
+          required: false
+          description: Allowed fields are `requestedAt`, `createdAt`, and `status`; append `:asc` or `:desc` for direction.
+          schema:
+            type: string
+            example: requestedAt:desc
+      responses:
+        '200':
+          description: Paginated role-scoped ride history.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedRides'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /rides/active:
+    get:
+      tags:
+        - Rides
+      summary: Get my active ride (R3)
+      description: Returns the caller's current non-terminal ride, or `null`.
+      operationId: getActiveRide
+      x-endpoint-id: R3
+      x-implementation-status: planned
+      x-required-role: RIDER/DRIVER
+      responses:
+        '200':
+          description: Active ride wrapper.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActiveRideResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /rides/{rideId}:
+    get:
+      tags:
+        - Rides
+      summary: Get ride details (R5)
+      description: Returns the ride with rider, driver, and payment. Only participants and admins can read it.
+      operationId: getRide
+      x-endpoint-id: R5
+      x-implementation-status: planned
+      x-required-role: Participant or ADMIN
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      responses:
+        '200':
+          description: Ride details.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ride'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /rides/{rideId}/accept:
+    post:
+      tags:
+        - Rides
+      summary: Accept a ride (R6)
+      description: |
+        Claims an open ride atomically. The driver must be online, available,
+        and have an approved vehicle, and must not already have an active ride.
+        A lost race returns `409 RIDE_NOT_AVAILABLE`.
+      operationId: acceptRide
+      x-endpoint-id: R6
+      x-implementation-status: planned
+      x-required-role: DRIVER
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      responses:
+        '200':
+          description: Ride accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ride'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /rides/{rideId}/start:
+    post:
+      tags:
+        - Rides
+      summary: Start a ride (R7)
+      description: Starts an accepted ride assigned to the caller.
+      operationId: startRide
+      x-endpoint-id: R7
+      x-implementation-status: planned
+      x-required-role: DRIVER
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      responses:
+        '200':
+          description: Ride started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ride'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /rides/{rideId}/complete:
+    post:
+      tags:
+        - Rides
+      summary: Complete a ride (R8)
+      description: |
+        Completes an in-progress ride, computes the final fare, creates the
+        payment record, increments the driver's total rides, and restores
+        availability.
+      operationId: completeRide
+      x-endpoint-id: R8
+      x-implementation-status: planned
+      x-required-role: DRIVER
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompleteRideRequest'
+      responses:
+        '200':
+          description: Ride completed and payment created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RideCompletionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /rides/{rideId}/cancel:
+    post:
+      tags:
+        - Rides
+      summary: Cancel or release a ride (R9)
+      description: |
+        Riders cancel before the trip starts. Drivers may release an accepted
+        ride for re-dispatch. Admins may cancel any non-terminal ride. A driver
+        cannot cancel an in-progress ride.
+      operationId: cancelRide
+      x-endpoint-id: R9
+      x-implementation-status: planned
+      x-required-role: Participant or ADMIN
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelRideRequest'
+      responses:
+        '200':
+          description: Ride cancelled or released.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ride'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /rides/{rideId}/tracking:
+    get:
+      tags:
+        - Rides
+      summary: Get ride tracking (R10)
+      description: Current driver position and ETA for an active ride. Prefer the realtime channel; this is the polling fallback.
+      operationId: getRideTracking
+      x-endpoint-id: R10
+      x-implementation-status: planned
+      x-required-role: Participant or ADMIN
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      responses:
+        '200':
+          description: Driver location and ETA.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RideTracking'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /rides/{rideId}/rating:
+    post:
+      tags:
+        - Rides
+      summary: Rate the driver (R11)
+      description: |
+        Rates the driver after a completed ride. One rating per ride per rider.
+        The rating is immutable and recomputes the driver's aggregate rating.
+      operationId: rateRide
+      x-endpoint-id: R11
+      x-implementation-status: planned
+      x-required-role: RIDER
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RatingRequest'
+      responses:
+        '201':
+          description: Rating created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rating'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    get:
+      tags:
+        - Rides
+      summary: Get the ride rating (R12)
+      operationId: getRideRating
+      x-endpoint-id: R12
+      x-implementation-status: planned
+      x-required-role: Participant or ADMIN
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      responses:
+        '200':
+          description: The ride's rating.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rating'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /rides/{rideId}/payment-intent:
+    post:
+      tags:
+        - Payments
+      summary: Create or reuse a Stripe PaymentIntent (P3)
+      description: |
+        Creates or reuses the Stripe PaymentIntent for a completed, unpaid ride
+        whose payment method is `STRIPE`. Supports `Idempotency-Key`.
+      operationId: createPaymentIntent
+      x-endpoint-id: P3
+      x-implementation-status: planned
+      x-required-role: RIDER
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: PaymentIntent details.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentIntentResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /payments:
+    get:
+      tags:
+        - Payments
+      summary: List my payments (P1)
+      description: Role-scoped payment history. Riders see payments they made, drivers see payments they earned, admins see all.
+      operationId: listPayments
+      x-endpoint-id: P1
+      x-implementation-status: planned
+      x-required-role: Any authenticated user
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PaymentStatus'
+        - name: method
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PaymentMethod'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - name: sort
+          in: query
+          required: false
+          description: Allowed fields are `createdAt` and `amount`; append `:asc` or `:desc`.
+          schema:
+            type: string
+            example: createdAt:desc
+      responses:
+        '200':
+          description: Paginated payment history.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedPayments'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /payments/{paymentId}:
+    get:
+      tags:
+        - Payments
+      summary: Get payment details (P2)
+      operationId: getPayment
+      x-endpoint-id: P2
+      x-implementation-status: planned
+      x-required-role: Participant or ADMIN
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      responses:
+        '200':
+          description: Payment details.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /payments/{paymentId}/confirm:
+    post:
+      tags:
+        - Payments
+      summary: Confirm a Stripe payment (P4)
+      description: Verifies the PaymentIntent with Stripe and updates local state. The webhook remains authoritative.
+      operationId: confirmPayment
+      x-endpoint-id: P4
+      x-implementation-status: planned
+      x-required-role: RIDER
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      responses:
+        '200':
+          description: Updated payment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /payments/{paymentId}/cash-received:
+    post:
+      tags:
+        - Payments
+      summary: Mark cash as received (P5)
+      description: The assigned driver confirms that a cash payment was collected.
+      operationId: markCashReceived
+      x-endpoint-id: P5
+      x-implementation-status: planned
+      x-required-role: DRIVER
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      responses:
+        '200':
+          description: Payment marked as successful.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /payments/{paymentId}/refund:
+    post:
+      tags:
+        - Payments
+      summary: Refund a payment (P6)
+      description: |
+        Refunds a successful payment in full or in part. Stripe payments are
+        refunded through Stripe; cash refunds are recorded locally.
+      operationId: refundPayment
+      x-endpoint-id: P6
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefundRequest'
+      responses:
+        '200':
+          description: Updated payment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /webhooks/stripe:
+    post:
+      tags:
+        - Payments
+      summary: Stripe webhook receiver (P7)
+      description: |
+        Public endpoint authenticated by the `Stripe-Signature` header, not a
+        Bearer token. Handlers must be idempotent by Stripe event id. The API
+        must be configured with `rawBody: true` for signature verification.
+      operationId: stripeWebhook
+      x-endpoint-id: P7
+      x-implementation-status: planned
+      x-required-role: Public
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/StripeSignature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StripeWebhookRequest'
+      responses:
+        '200':
+          description: Event received.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StripeWebhookResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /admin/users:
+    get:
+      tags:
+        - Admin
+      summary: List or search users (AD1)
+      operationId: adminListUsers
+      x-endpoint-id: AD1
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      parameters:
+        - name: role
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/UserRole'
+        - name: search
+          in: query
+          required: false
+          description: Searches name, email, and phone.
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - name: sort
+          in: query
+          required: false
+          description: Allowed fields are `createdAt` and `fullName`.
+          schema:
+            type: string
+            example: createdAt:desc
+      responses:
+        '200':
+          description: Paginated users.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedPublicUsers'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    post:
+      tags:
+        - Admin
+      summary: Create a user (AD3)
+      description: Creates an admin, driver, or rider account without self-registration.
+      operationId: adminCreateUser
+      x-endpoint-id: AD3
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAdminUserRequest'
+      responses:
+        '201':
+          description: User created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /admin/users/{userId}:
+    get:
+      tags:
+        - Admin
+      summary: Get a user (AD2)
+      operationId: adminGetUser
+      x-endpoint-id: AD2
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: User and optional driver profile.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUserDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /admin/users/{userId}/role:
+    patch:
+      tags:
+        - Admin
+      summary: Change a user's role (AD4)
+      description: |
+        Changes the user's role. The last admin cannot be demoted. A driver
+        cannot be changed to rider while they have an active ride or a
+        registered vehicle.
+      operationId: adminUpdateUserRole
+      x-endpoint-id: AD4
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateRoleRequest'
+      responses:
+        '200':
+          description: Updated user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicUser'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /admin/drivers:
+    get:
+      tags:
+        - Admin
+      summary: List or search drivers (AD5)
+      operationId: adminListDrivers
+      x-endpoint-id: AD5
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      parameters:
+        - name: isOnline
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: isAvailable
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: approvalStatus
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/VehicleApprovalStatus'
+        - name: search
+          in: query
+          required: false
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - name: sort
+          in: query
+          required: false
+          description: Allowed fields are `rating`, `totalRides`, and `createdAt`.
+          schema:
+            type: string
+            example: rating:desc
+      responses:
+        '200':
+          description: Paginated drivers.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedDriverProfiles'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /admin/drivers/{driverId}:
+    get:
+      tags:
+        - Admin
+      summary: Get a driver (AD6)
+      operationId: adminGetDriver
+      x-endpoint-id: AD6
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      parameters:
+        - $ref: '#/components/parameters/DriverId'
+      responses:
+        '200':
+          description: Driver profile.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverProfile'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /admin/vehicles:
+    get:
+      tags:
+        - Admin
+      summary: List or search vehicles (AD7)
+      operationId: adminListVehicles
+      x-endpoint-id: AD7
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      parameters:
+        - name: approvalStatus
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/VehicleApprovalStatus'
+        - name: search
+          in: query
+          required: false
+          description: Searches plate, make, and model.
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated vehicles.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedVehicles'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /admin/vehicles/{vehicleId}:
+    get:
+      tags:
+        - Admin
+      summary: Get a vehicle (AD8)
+      operationId: adminGetVehicle
+      x-endpoint-id: AD8
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      parameters:
+        - $ref: '#/components/parameters/VehicleId'
+      responses:
+        '200':
+          description: Vehicle details.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vehicle'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /admin/vehicles/{vehicleId}/approval:
+    patch:
+      tags:
+        - Admin
+      summary: Approve or reject a vehicle (AD9)
+      description: |
+        Sets the vehicle approval state. Rejecting or resetting to `PENDING`
+        forces the driver offline and unavailable. `reason` is shown to the
+        driver.
+      operationId: adminSetVehicleApproval
+      x-endpoint-id: AD9
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      parameters:
+        - $ref: '#/components/parameters/VehicleId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VehicleApprovalRequest'
+      responses:
+        '200':
+          description: Updated vehicle.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vehicle'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /admin/rides:
+    get:
+      tags:
+        - Admin
+      summary: List or search rides (AD10)
+      operationId: adminListRides
+      x-endpoint-id: AD10
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/RideStatus'
+        - name: riderId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: driverId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - name: sort
+          in: query
+          required: false
+          description: Allowed fields are `requestedAt`, `createdAt`, and `status`.
+          schema:
+            type: string
+            example: requestedAt:desc
+      responses:
+        '200':
+          description: Paginated rides.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedRides'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /admin/rides/{rideId}:
+    get:
+      tags:
+        - Admin
+      summary: Get a ride (AD11)
+      operationId: adminGetRide
+      x-endpoint-id: AD11
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      responses:
+        '200':
+          description: Ride details.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ride'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /admin/rides/{rideId}/cancel:
+    post:
+      tags:
+        - Admin
+      summary: Force-cancel a ride (AD12)
+      description: Cancels any non-terminal ride, records the reason, and releases the driver.
+      operationId: adminCancelRide
+      x-endpoint-id: AD12
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelRideRequest'
+      responses:
+        '200':
+          description: Ride cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ride'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /admin/payments:
+    get:
+      tags:
+        - Admin
+      summary: List or search payments (AD13)
+      operationId: adminListPayments
+      x-endpoint-id: AD13
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PaymentStatus'
+        - name: method
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/PaymentMethod'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - name: sort
+          in: query
+          required: false
+          description: Allowed fields are `createdAt` and `amount`.
+          schema:
+            type: string
+            example: createdAt:desc
+      responses:
+        '200':
+          description: Paginated payments.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedPayments'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /admin/payments/{paymentId}:
+    get:
+      tags:
+        - Admin
+      summary: Get a payment (AD14)
+      operationId: adminGetPayment
+      x-endpoint-id: AD14
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+      responses:
+        '200':
+          description: Payment details.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /admin/stats/overview:
+    get:
+      tags:
+        - Admin
+      summary: Get dashboard totals (AD15)
+      operationId: adminGetOverview
+      x-endpoint-id: AD15
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      responses:
+        '200':
+          description: Dashboard totals.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminOverview'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /admin/stats/revenue:
+    get:
+      tags:
+        - Admin
+      summary: Get revenue over time (AD16)
+      operationId: adminGetRevenue
+      x-endpoint-id: AD16
+      x-implementation-status: planned
+      x-required-role: ADMIN
+      parameters:
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - name: granularity
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - day
+              - week
+              - month
+            default: day
+      responses:
+        '200':
+          description: Revenue totals and time series.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminRevenue'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token returned by `POST /auth/register`, `POST /auth/login`, or `POST /auth/refresh`.
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      required: false
+      description: Page number.
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Items per page.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    From:
+      name: from
+      in: query
+      required: false
+      description: Inclusive ISO-8601 start timestamp.
+      schema:
+        type: string
+        format: date-time
+    To:
+      name: to
+      in: query
+      required: false
+      description: Inclusive ISO-8601 end timestamp.
+      schema:
+        type: string
+        format: date-time
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Replays the original result for 24 hours when the same key is reused.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+    StripeSignature:
+      name: Stripe-Signature
+      in: header
+      required: true
+      description: Stripe webhook signature verified against `STRIPE_WEBHOOK_SECRET`.
+      schema:
+        type: string
+    DriverId:
+      name: driverId
+      in: path
+      required: true
+      description: Driver UUID.
+      schema:
+        type: string
+        format: uuid
+    RideId:
+      name: rideId
+      in: path
+      required: true
+      description: Ride UUID.
+      schema:
+        type: string
+        format: uuid
+    PaymentId:
+      name: paymentId
+      in: path
+      required: true
+      description: Payment UUID.
+      schema:
+        type: string
+        format: uuid
+    UserId:
+      name: userId
+      in: path
+      required: true
+      description: User UUID.
+      schema:
+        type: string
+        format: uuid
+    VehicleId:
+      name: vehicleId
+      in: path
+      required: true
+      description: Vehicle UUID.
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    BadRequest:
+      description: Validation failed or the request is invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing, invalid, or expired authentication.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: The authenticated user does not have the required role or ownership.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: The resource does not exist, or revealing it would leak another user's data.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: The request conflicts with the current resource state.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalServerError:
+      description: Unexpected server or database failure.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    BadGateway:
+      description: An upstream payment provider could not be reached or returned an unusable response.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ServiceUnavailable:
+      description: A required upstream service is unavailable.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+  schemas:
+    HealthResponse:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          example: ok
+
+    MessageResponse:
+      type: object
+      required:
+        - message
+      properties:
+        message:
+          type: string
+          example: Logged out successfully
+
+    ErrorDetail:
+      type: object
+      required:
+        - path
+        - message
+      properties:
+        path:
+          type: string
+          example: email
+        message:
+          type: string
+          example: Enter a valid email address
+
+    ErrorResponse:
+      type: object
+      required:
+        - statusCode
+        - message
+        - error
+      properties:
+        statusCode:
+          type: integer
+          format: int32
+          example: 409
+        message:
+          type: string
+          example: You already have an active ride
+        error:
+          type: string
+          example: Conflict
+        code:
+          type: string
+          nullable: true
+          description: Machine-readable domain code when available.
+          example: RIDE_ALREADY_ACTIVE
+        errors:
+          type: array
+          description: Field-level validation details.
+          items:
+            $ref: '#/components/schemas/ErrorDetail'
+
+    UserRole:
+      type: string
+      enum:
+        - RIDER
+        - DRIVER
+        - ADMIN
+
+    VehicleApprovalStatus:
+      type: string
+      enum:
+        - PENDING
+        - APPROVED
+        - REJECTED
+
+    RideStatus:
+      type: string
+      enum:
+        - REQUESTED
+        - ACCEPTED
+        - IN_PROGRESS
+        - COMPLETED
+        - CANCELLED
+
+    PaymentMethod:
+      type: string
+      enum:
+        - CASH
+        - STRIPE
+
+    PaymentStatus:
+      type: string
+      enum:
+        - PENDING
+        - PROCESSING
+        - SUCCEEDED
+        - FAILED
+        - CANCELLED
+        - REFUNDED
+        - PARTIALLY_REFUNDED
+
+    Place:
+      type: object
+      required:
+        - latitude
+        - longitude
+        - address
+      properties:
+        latitude:
+          type: number
+          format: double
+          minimum: -90
+          maximum: 90
+          example: 30.0444196
+        longitude:
+          type: number
+          format: double
+          minimum: -180
+          maximum: 180
+          example: 31.2357116
+        address:
+          type: string
+          minLength: 1
+          maxLength: 500
+          example: 15 Tahrir Square, Cairo
+
+    PageMeta:
+      type: object
+      required:
+        - page
+        - limit
+        - total
+        - totalPages
+      properties:
+        page:
+          type: integer
+          minimum: 1
+          example: 1
+        limit:
+          type: integer
+          minimum: 1
+          example: 20
+        total:
+          type: integer
+          minimum: 0
+          example: 1
+        totalPages:
+          type: integer
+          minimum: 0
+          example: 1
+
+    PublicUser:
+      type: object
+      required:
+        - id
+        - fullName
+        - email
+        - phone
+        - photoUrl
+        - role
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        fullName:
+          type: string
+          example: Mona Hassan
+        email:
+          type: string
+          format: email
+          example: mona@example.com
+        phone:
+          type: string
+          example: '+201001234567'
+        photoUrl:
+          type: string
+          format: uri
+          maxLength: 2048
+          nullable: true
+          example: null
+        role:
+          $ref: '#/components/schemas/UserRole'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    Vehicle:
+      type: object
+      required:
+        - id
+        - driverId
+        - make
+        - model
+        - color
+        - plateNumber
+        - approvalStatus
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        driverId:
+          type: string
+          format: uuid
+        make:
+          type: string
+          maxLength: 50
+          example: Toyota
+        model:
+          type: string
+          maxLength: 50
+          example: Corolla
+        color:
+          type: string
+          maxLength: 30
+          example: White
+        plateNumber:
+          type: string
+          maxLength: 20
+          example: ABC-123
+        approvalStatus:
+          $ref: '#/components/schemas/VehicleApprovalStatus'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    VehicleSummary:
+      type: object
+      required:
+        - make
+        - model
+        - color
+        - plateNumber
+      properties:
+        make:
+          type: string
+          example: Toyota
+        model:
+          type: string
+          example: Corolla
+        color:
+          type: string
+          example: White
+        plateNumber:
+          type: string
+          example: ABC-123
+
+    DriverLocation:
+      type: object
+      required:
+        - latitude
+        - longitude
+        - updatedAt
+      properties:
+        latitude:
+          type: number
+          format: double
+          example: 30.0444196
+        longitude:
+          type: number
+          format: double
+          example: 31.2357116
+        updatedAt:
+          type: string
+          format: date-time
+
+    DriverProfile:
+      type: object
+      required:
+        - id
+        - userId
+        - licenseNumber
+        - isOnline
+        - isAvailable
+        - rating
+        - totalRides
+        - currentLocation
+        - vehicle
+        - user
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        licenseNumber:
+          type: string
+          maxLength: 50
+          example: DL-123456
+        isOnline:
+          type: boolean
+          example: false
+        isAvailable:
+          type: boolean
+          example: false
+        rating:
+          type: string
+          pattern: '^[0-5]\.\d{2}$'
+          example: '0.00'
+        totalRides:
+          type: integer
+          minimum: 0
+          example: 0
+        currentLocation:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/DriverLocation'
+        vehicle:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/Vehicle'
+        user:
+          $ref: '#/components/schemas/PublicUser'
+
+    DriverPublicProfile:
+      type: object
+      required:
+        - id
+        - fullName
+        - photoUrl
+        - rating
+        - totalRides
+        - vehicle
+      properties:
+        id:
+          type: string
+          format: uuid
+        fullName:
+          type: string
+          example: Karim Ali
+        photoUrl:
+          type: string
+          format: uri
+          nullable: true
+        rating:
+          type: string
+          pattern: '^[0-5]\.\d{2}$'
+          example: '4.92'
+        totalRides:
+          type: integer
+          minimum: 0
+          example: 128
+        vehicle:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/VehicleSummary'
+
+    Payment:
+      type: object
+      required:
+        - id
+        - rideId
+        - riderId
+        - driverId
+        - amount
+        - currency
+        - commission
+        - driverEarnings
+        - method
+        - status
+        - stripePaymentIntentId
+        - failureReason
+        - processedAt
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        rideId:
+          type: string
+          format: uuid
+        riderId:
+          type: string
+          format: uuid
+        driverId:
+          type: string
+          format: uuid
+        amount:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '96.00'
+        currency:
+          type: string
+          example: EGP
+        commission:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '19.20'
+        driverEarnings:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '76.80'
+        method:
+          $ref: '#/components/schemas/PaymentMethod'
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        stripePaymentIntentId:
+          type: string
+          nullable: true
+          example: null
+        failureReason:
+          type: string
+          nullable: true
+          maxLength: 500
+          example: null
+        processedAt:
+          type: string
+          format: date-time
+          nullable: true
+          example: null
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    Ride:
+      type: object
+      required:
+        - id
+        - riderId
+        - driverId
+        - status
+        - pickup
+        - dropoff
+        - estimatedDistance
+        - estimatedDuration
+        - estimatedFare
+        - actualDistance
+        - actualDuration
+        - finalFare
+        - surgeMultiplier
+        - currency
+        - requestedAt
+        - acceptedAt
+        - startedAt
+        - completedAt
+        - cancelledAt
+        - cancellationReason
+        - rating
+        - feedback
+        - rider
+        - driver
+        - payment
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        riderId:
+          type: string
+          format: uuid
+        driverId:
+          type: string
+          format: uuid
+          nullable: true
+        status:
+          $ref: '#/components/schemas/RideStatus'
+        pickup:
+          $ref: '#/components/schemas/Place'
+        dropoff:
+          $ref: '#/components/schemas/Place'
+        estimatedDistance:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '8.40'
+        estimatedDuration:
+          type: integer
+          minimum: 0
+          example: 22
+        estimatedFare:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '96.00'
+        actualDistance:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          nullable: true
+          example: null
+        actualDuration:
+          type: integer
+          minimum: 0
+          nullable: true
+          example: null
+        finalFare:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          nullable: true
+          example: null
+        surgeMultiplier:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '1.00'
+        currency:
+          type: string
+          example: EGP
+        requestedAt:
+          type: string
+          format: date-time
+        acceptedAt:
+          type: string
+          format: date-time
+          nullable: true
+          example: null
+        startedAt:
+          type: string
+          format: date-time
+          nullable: true
+          example: null
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+          example: null
+        cancelledAt:
+          type: string
+          format: date-time
+          nullable: true
+          example: null
+        cancellationReason:
+          type: string
+          nullable: true
+          maxLength: 500
+          example: null
+        rating:
+          type: integer
+          minimum: 1
+          maximum: 5
+          nullable: true
+          example: null
+        feedback:
+          type: string
+          nullable: true
+          maxLength: 1000
+          example: null
+        rider:
+          $ref: '#/components/schemas/PublicUser'
+        driver:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/DriverPublicProfile'
+        payment:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/Payment'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    Rating:
+      type: object
+      required:
+        - id
+        - rideId
+        - riderId
+        - driverId
+        - rating
+        - feedback
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        rideId:
+          type: string
+          format: uuid
+        riderId:
+          type: string
+          format: uuid
+        driverId:
+          type: string
+          format: uuid
+        rating:
+          type: string
+          pattern: '^[1-5]\.\d{2}$'
+          example: '4.80'
+        feedback:
+          type: string
+          nullable: true
+          maxLength: 1000
+          example: Great trip
+        createdAt:
+          type: string
+          format: date-time
+
+    AuthResponse:
+      type: object
+      required:
+        - accessToken
+        - refreshToken
+        - tokenType
+        - expiresIn
+        - user
+      properties:
+        accessToken:
+          type: string
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+        refreshToken:
+          type: string
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+        tokenType:
+          type: string
+          enum:
+            - Bearer
+        expiresIn:
+          type: string
+          example: 15m
+        user:
+          $ref: '#/components/schemas/PublicUser'
+
+    FareEstimate:
+      type: object
+      required:
+        - estimatedDistance
+        - estimatedDuration
+        - estimatedFare
+        - surgeMultiplier
+        - currency
+      properties:
+        estimatedDistance:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '8.40'
+        estimatedDuration:
+          type: integer
+          minimum: 0
+          example: 22
+        estimatedFare:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '96.00'
+        surgeMultiplier:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '1.00'
+        currency:
+          type: string
+          example: EGP
+
+    DriverEarningsTotals:
+      type: object
+      required:
+        - gross
+        - commission
+        - net
+        - rides
+      properties:
+        gross:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '1240.00'
+        commission:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '248.00'
+        net:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '992.00'
+        rides:
+          type: integer
+          minimum: 0
+          example: 18
+
+    DriverEarningsPeriod:
+      type: object
+      required:
+        - periodStart
+        - gross
+        - commission
+        - net
+        - rides
+      properties:
+        periodStart:
+          type: string
+          format: date-time
+        gross:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '320.00'
+        commission:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '64.00'
+        net:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '256.00'
+        rides:
+          type: integer
+          minimum: 0
+          example: 5
+
+    EarningsSummary:
+      type: object
+      required:
+        - currency
+        - totals
+        - series
+      properties:
+        currency:
+          type: string
+          example: EGP
+        totals:
+          $ref: '#/components/schemas/DriverEarningsTotals'
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/DriverEarningsPeriod'
+
+    RideRequestSummary:
+      type: object
+      required:
+        - rideId
+        - pickup
+        - dropoff
+        - estimatedDistance
+        - estimatedDuration
+        - estimatedFare
+        - distanceToPickupKm
+        - requestedAt
+      properties:
+        rideId:
+          type: string
+          format: uuid
+        pickup:
+          $ref: '#/components/schemas/Place'
+        dropoff:
+          $ref: '#/components/schemas/Place'
+        estimatedDistance:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '8.40'
+        estimatedDuration:
+          type: integer
+          minimum: 0
+          example: 22
+        estimatedFare:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '96.00'
+        distanceToPickupKm:
+          type: number
+          format: double
+          minimum: 0
+          example: 1.2
+        requestedAt:
+          type: string
+          format: date-time
+
+    ActiveRideResponse:
+      type: object
+      required:
+        - ride
+      properties:
+        ride:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/Ride'
+
+    RideCompletionResponse:
+      type: object
+      required:
+        - ride
+        - payment
+      properties:
+        ride:
+          $ref: '#/components/schemas/Ride'
+        payment:
+          $ref: '#/components/schemas/Payment'
+
+    TrackingDriver:
+      type: object
+      required:
+        - id
+        - fullName
+        - photoUrl
+        - rating
+        - vehicle
+      properties:
+        id:
+          type: string
+          format: uuid
+        fullName:
+          type: string
+          example: Karim Ali
+        photoUrl:
+          type: string
+          format: uri
+          nullable: true
+        rating:
+          type: string
+          pattern: '^[0-5]\.\d{2}$'
+          example: '4.92'
+        vehicle:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/VehicleSummary'
+
+    RideTracking:
+      type: object
+      required:
+        - rideId
+        - status
+        - driver
+        - location
+        - etaMinutes
+      properties:
+        rideId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/RideStatus'
+        driver:
+          $ref: '#/components/schemas/TrackingDriver'
+        location:
+          $ref: '#/components/schemas/DriverLocation'
+        etaMinutes:
+          type: integer
+          minimum: 0
+          example: 4
+
+    PaymentIntentResponse:
+      type: object
+      required:
+        - paymentId
+        - stripePaymentIntentId
+        - clientSecret
+        - amount
+        - currency
+        - status
+      properties:
+        paymentId:
+          type: string
+          format: uuid
+        stripePaymentIntentId:
+          type: string
+          example: pi_3abc123
+        clientSecret:
+          type: string
+          example: pi_3abc123_secret_xyz
+        amount:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '96.00'
+        currency:
+          type: string
+          example: EGP
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+
+    StripeWebhookRequest:
+      type: object
+      description: Raw Stripe event payload. The exact shape is defined by Stripe.
+      additionalProperties: true
+
+    StripeWebhookResponse:
+      type: object
+      required:
+        - received
+      properties:
+        received:
+          type: boolean
+          example: true
+
+    AdminUserDetail:
+      type: object
+      required:
+        - user
+        - driver
+      properties:
+        user:
+          $ref: '#/components/schemas/PublicUser'
+        driver:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/DriverProfile'
+
+    AdminOverview:
+      type: object
+      required:
+        - users
+        - drivers
+        - rides
+        - revenue
+        - ratings
+      properties:
+        users:
+          type: object
+          required:
+            - total
+            - riders
+            - drivers
+            - admins
+            - newToday
+          properties:
+            total:
+              type: integer
+              example: 1200
+            riders:
+              type: integer
+              example: 1100
+            drivers:
+              type: integer
+              example: 95
+            admins:
+              type: integer
+              example: 5
+            newToday:
+              type: integer
+              example: 12
+        drivers:
+          type: object
+          required:
+            - online
+            - available
+            - pendingVehicleApproval
+          properties:
+            online:
+              type: integer
+              example: 40
+            available:
+              type: integer
+              example: 18
+            pendingVehicleApproval:
+              type: integer
+              example: 6
+        rides:
+          type: object
+          required:
+            - active
+            - requested
+            - inProgress
+            - completedToday
+            - cancelledToday
+          properties:
+            active:
+              type: integer
+              example: 9
+            requested:
+              type: integer
+              example: 3
+            inProgress:
+              type: integer
+              example: 6
+            completedToday:
+              type: integer
+              example: 84
+            cancelledToday:
+              type: integer
+              example: 7
+        revenue:
+          type: object
+          required:
+            - today
+            - commissionToday
+            - currency
+          properties:
+            today:
+              type: string
+              pattern: '^\d+\.\d{2}$'
+              example: '8420.00'
+            commissionToday:
+              type: string
+              pattern: '^\d+\.\d{2}$'
+              example: '1684.00'
+            currency:
+              type: string
+              example: EGP
+        ratings:
+          type: object
+          required:
+            - average
+            - count
+          properties:
+            average:
+              type: string
+              pattern: '^[0-5]\.\d{2}$'
+              example: '4.81'
+            count:
+              type: integer
+              example: 932
+
+    AdminRevenueTotals:
+      type: object
+      required:
+        - gross
+        - commission
+        - driverEarnings
+        - refunds
+        - net
+      properties:
+        gross:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '120000.00'
+        commission:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '24000.00'
+        driverEarnings:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '96000.00'
+        refunds:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '1200.00'
+        net:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '118800.00'
+
+    AdminRevenuePeriod:
+      type: object
+      required:
+        - periodStart
+        - gross
+        - commission
+        - driverEarnings
+        - refunds
+        - net
+      properties:
+        periodStart:
+          type: string
+          format: date-time
+        gross:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '4000.00'
+        commission:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '800.00'
+        driverEarnings:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '3200.00'
+        refunds:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '0.00'
+        net:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '4000.00'
+
+    AdminRevenue:
+      type: object
+      required:
+        - currency
+        - totals
+        - series
+      properties:
+        currency:
+          type: string
+          example: EGP
+        totals:
+          $ref: '#/components/schemas/AdminRevenueTotals'
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminRevenuePeriod'
+
+    PaginatedPublicUsers:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicUser'
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+
+    PaginatedDriverProfiles:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/DriverProfile'
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+
+    PaginatedVehicles:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Vehicle'
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+
+    PaginatedRides:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Ride'
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+
+    PaginatedPayments:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Payment'
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+
+    PaginatedRatings:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Rating'
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+
+    PaginatedRideRequests:
+      type: object
+      required:
+        - data
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/RideRequestSummary'
+        meta:
+          $ref: '#/components/schemas/PageMeta'
+
+    RegisterRequest:
+      type: object
+      required:
+        - fullName
+        - email
+        - phone
+        - password
+      properties:
+        fullName:
+          type: string
+          minLength: 2
+          maxLength: 100
+          example: Mona Hassan
+        email:
+          type: string
+          format: email
+          maxLength: 255
+          example: mona@example.com
+        phone:
+          type: string
+          pattern: '^\+?[0-9]{8,15}$'
+          example: '+201001234567'
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: Must contain at least one letter and one number.
+          example: Ride1234
+        role:
+          type: string
+          enum:
+            - RIDER
+            - DRIVER
+          default: RIDER
+
+    LoginRequest:
+      type: object
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+          example: mona@example.com
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+          example: Ride1234
+
+    RefreshRequest:
+      type: object
+      properties:
+        refreshToken:
+          type: string
+          minLength: 1
+          description: Optional when the refresh cookie is present.
+
+    UpdateProfileRequest:
+      type: object
+      description: At least one field is required.
+      properties:
+        fullName:
+          type: string
+          minLength: 2
+          maxLength: 100
+          example: Mona H.
+        phone:
+          type: string
+          pattern: '^\+?[0-9]{8,15}$'
+          example: '+201001234567'
+        photoUrl:
+          type: string
+          format: uri
+          maxLength: 2048
+          nullable: true
+          example: https://cdn.example.com/avatars/mona.jpg
+
+    ChangePasswordRequest:
+      type: object
+      required:
+        - currentPassword
+        - newPassword
+      properties:
+        currentPassword:
+          type: string
+          minLength: 1
+          example: Ride1234
+        newPassword:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: Must contain at least one letter and one number and differ from the current password.
+          example: Ride5678
+
+    CreateDriverRequest:
+      type: object
+      required:
+        - licenseNumber
+      properties:
+        licenseNumber:
+          type: string
+          minLength: 1
+          maxLength: 50
+          example: DL-123456
+
+    UpdateDriverRequest:
+      type: object
+      description: At least one field is required.
+      properties:
+        licenseNumber:
+          type: string
+          minLength: 1
+          maxLength: 50
+          example: DL-654321
+
+    DriverStatusRequest:
+      type: object
+      description: At least one field is required.
+      properties:
+        isOnline:
+          type: boolean
+          example: true
+        isAvailable:
+          type: boolean
+          description: Can only be true while `isOnline` is true.
+          example: true
+
+    DriverLocationRequest:
+      type: object
+      required:
+        - latitude
+        - longitude
+      properties:
+        latitude:
+          type: number
+          format: double
+          minimum: -90
+          maximum: 90
+          example: 30.0444196
+        longitude:
+          type: number
+          format: double
+          minimum: -180
+          maximum: 180
+          example: 31.2357116
+
+    VehicleCreateRequest:
+      type: object
+      required:
+        - make
+        - model
+        - color
+        - plateNumber
+      properties:
+        make:
+          type: string
+          minLength: 1
+          maxLength: 50
+          example: Toyota
+        model:
+          type: string
+          minLength: 1
+          maxLength: 50
+          example: Corolla
+        color:
+          type: string
+          minLength: 1
+          maxLength: 30
+          example: White
+        plateNumber:
+          type: string
+          minLength: 1
+          maxLength: 20
+          example: ABC-123
+
+    VehicleUpdateRequest:
+      type: object
+      description: At least one field is required. Changing any field resets approval to PENDING.
+      properties:
+        make:
+          type: string
+          minLength: 1
+          maxLength: 50
+          example: Toyota
+        model:
+          type: string
+          minLength: 1
+          maxLength: 50
+          example: Corolla
+        color:
+          type: string
+          minLength: 1
+          maxLength: 30
+          example: Silver
+        plateNumber:
+          type: string
+          minLength: 1
+          maxLength: 20
+          example: ABC-456
+
+    EstimateRequest:
+      type: object
+      required:
+        - pickup
+        - dropoff
+      properties:
+        pickup:
+          $ref: '#/components/schemas/Place'
+        dropoff:
+          $ref: '#/components/schemas/Place'
+
+    CreateRideRequest:
+      type: object
+      required:
+        - pickup
+        - dropoff
+        - paymentMethod
+      properties:
+        pickup:
+          $ref: '#/components/schemas/Place'
+        dropoff:
+          $ref: '#/components/schemas/Place'
+        paymentMethod:
+          $ref: '#/components/schemas/PaymentMethod'
+
+    CompleteRideRequest:
+      type: object
+      required:
+        - actualDistance
+        - actualDuration
+      properties:
+        actualDistance:
+          type: string
+          description: Positive distance in kilometres.
+          pattern: '^\d+\.\d{2}$'
+          example: '8.40'
+        actualDuration:
+          type: integer
+          minimum: 1
+          description: Positive duration in minutes.
+          example: 22
+
+    CancelRideRequest:
+      type: object
+      required:
+        - reason
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          example: Driver took too long
+
+    RatingRequest:
+      type: object
+      required:
+        - rating
+      properties:
+        rating:
+          type: integer
+          minimum: 1
+          maximum: 5
+          example: 5
+        feedback:
+          type: string
+          maxLength: 1000
+          example: Great trip
+
+    RefundRequest:
+      type: object
+      properties:
+        amount:
+          type: string
+          description: Positive amount no greater than the original payment. Omit for a full refund.
+          pattern: '^\d+\.\d{2}$'
+          example: '96.00'
+        reason:
+          type: string
+          maxLength: 500
+          example: Rider complaint
+
+    CreateAdminUserRequest:
+      type: object
+      required:
+        - fullName
+        - email
+        - phone
+        - password
+        - role
+      properties:
+        fullName:
+          type: string
+          minLength: 2
+          maxLength: 100
+          example: Admin User
+        email:
+          type: string
+          format: email
+          maxLength: 255
+          example: admin@example.com
+        phone:
+          type: string
+          pattern: '^\+?[0-9]{8,15}$'
+          example: '+201009876543'
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: Must contain at least one letter and one number.
+          example: Admin1234
+        role:
+          $ref: '#/components/schemas/UserRole'
+
+    UpdateRoleRequest:
+      type: object
+      required:
+        - role
+      properties:
+        role:
+          $ref: '#/components/schemas/UserRole'
+
+    VehicleApprovalRequest:
+      type: object
+      required:
+        - approvalStatus
+      properties:
+        approvalStatus:
+          $ref: '#/components/schemas/VehicleApprovalStatus'
+        reason:
+          type: string
+          maxLength: 500
+          example: Plate number is unreadable
