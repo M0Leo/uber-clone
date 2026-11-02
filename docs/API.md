@@ -3,10 +3,10 @@
 This is the API-first contract for the NestJS API in [`apps/api`](../apps/api).
 It has two parts:
 
-- **Implemented** — authentication, profile management, and the driver
-  workspace (profile, status, location, nearby requests, ride history,
-  earnings, and ratings), matching the code today.
-- **Planned** — the remaining target surface for vehicles, rides, payments, and
+- **Implemented** — authentication, profile management, the driver workspace
+  (profile, status, location, nearby requests, ride history, earnings, and
+  ratings), and vehicle registration/management, matching the code today.
+- **Planned** — the remaining target surface for rides, payments, and
   administration. These endpoints are the implementation backlog.
 
 Each endpoint lists its role, request/response contract, state transitions, and
@@ -159,6 +159,10 @@ details:
 | `GET` | `/drivers/me/rides` | `DRIVER` | Own ride history |
 | `GET` | `/drivers/me/earnings` | `DRIVER` | Earnings summary |
 | `GET` | `/drivers/me/ratings` | `DRIVER` | Ratings received |
+| `POST` | `/drivers/me/vehicle` | `DRIVER` | Register a vehicle |
+| `GET` | `/drivers/me/vehicle` | `DRIVER` | Get own vehicle |
+| `PATCH` | `/drivers/me/vehicle` | `DRIVER` | Update own vehicle |
+| `DELETE` | `/drivers/me/vehicle` | `DRIVER` | Remove own vehicle |
 | `GET` | `/drivers/:driverId` | Bearer | Public driver profile |
 | `GET` | `/drivers/:driverId/ratings` | Bearer | Public driver ratings |
 
@@ -684,9 +688,9 @@ Relations: `driver Driver`.
 
 ## Target API contract
 
-This section defines the API surface. Driver endpoints are implemented; the
-remaining **Planned** endpoints return `404` until implemented, and the
-implemented auth contract above does not change. The design follows the existing
+This section defines the API surface. Driver and vehicle endpoints are
+implemented; the remaining **Planned** endpoints return `404` until
+implemented, and the implemented auth contract above does not change. The design follows the existing
 NestJS/Zod/Prisma structure and the models in
 [`schema.prisma`](../apps/api/prisma/schema.prisma).
 
@@ -731,8 +735,10 @@ envelope (existing endpoints do not emit it yet):
 | `DRIVER_PROFILE_EXISTS` | 409 | Driver profile already created |
 | `DRIVER_PROFILE_NOT_FOUND` | 404 | Caller has no driver profile |
 | `VEHICLE_EXISTS` | 409 | Driver already has a vehicle |
+| `VEHICLE_NOT_FOUND` | 404 | Caller has no vehicle |
 | `PLATE_TAKEN` | 409 | Plate number already registered |
 | `VEHICLE_NOT_APPROVED` | 409 | Driver cannot go online without an approved vehicle |
+| `DRIVER_HAS_ACTIVE_RIDE` | 409 | Vehicle cannot change during an active ride |
 | `DRIVER_NOT_AVAILABLE` | 409 | Driver is offline, busy, or has no approved vehicle |
 | `RIDE_ALREADY_ACTIVE` | 409 | Rider already has a non-terminal ride |
 | `RIDE_NOT_AVAILABLE` | 409 | Ride was already accepted/cancelled |
@@ -913,6 +919,10 @@ type Rating = {
 | D7 | `GET` | `/drivers/me/rides` | `DRIVER` | Own ride history |
 | D8 | `GET` | `/drivers/me/earnings` | `DRIVER` | Earnings summary |
 | D9 | `GET` | `/drivers/me/ratings` | `DRIVER` | Ratings received |
+| V1 | `POST` | `/drivers/me/vehicle` | `DRIVER` | Register a vehicle |
+| V2 | `GET` | `/drivers/me/vehicle` | `DRIVER` | Get own vehicle |
+| V3 | `PATCH` | `/drivers/me/vehicle` | `DRIVER` | Update own vehicle |
+| V4 | `DELETE` | `/drivers/me/vehicle` | `DRIVER` | Remove own vehicle |
 | D10 | `GET` | `/drivers/:driverId` | Bearer | Public driver profile |
 | D11 | `GET` | `/drivers/:driverId/ratings` | Bearer | Public driver ratings |
 
@@ -920,10 +930,6 @@ type Rating = {
 
 | ID | Method | Path | Role | Purpose |
 | --- | --- | --- | --- | --- |
-| V1 | `POST` | `/drivers/me/vehicle` | `DRIVER` | Register a vehicle |
-| V2 | `GET` | `/drivers/me/vehicle` | `DRIVER` | Get own vehicle |
-| V3 | `PATCH` | `/drivers/me/vehicle` | `DRIVER` | Update own vehicle |
-| V4 | `DELETE` | `/drivers/me/vehicle` | `DRIVER` | Remove own vehicle |
 | R1 | `POST` | `/rides/estimate` | `RIDER` | Fare/distance estimate |
 | R2 | `POST` | `/rides` | `RIDER` | Request a ride |
 | R3 | `GET` | `/rides/active` | `RIDER`/`DRIVER` | Current active ride, if any |
@@ -961,7 +967,7 @@ type Rating = {
 | AD16 | `GET` | `/admin/stats/revenue` | `ADMIN` | Revenue time series |
 
 
-**39 planned endpoints** across vehicles, rides, payments, and admin.
+**35 planned endpoints** across rides, payments, and admin.
 
 ---
 
@@ -1204,9 +1210,14 @@ A driver has at most one vehicle (`Driver.vehicle` is 1:1). Vehicle approval is
 the only approval gate in the current schema; driver background checks are not
 modeled.
 
+> **Development bootstrap:** Admin endpoints are deferred. In non-production,
+> `POST /drivers/me/vehicle/dev-approve` approves the caller's vehicle so D4/D6
+> can be exercised. The route returns `404` when `NODE_ENV=production` and is
+> not part of the stable contract.
+
 #### V1 — `POST /drivers/me/vehicle`
 
-**Role:** `DRIVER` · **Status:** Planned
+**Role:** `DRIVER` · **Status:** Implemented
 
 Register the driver's vehicle. New vehicles start as `PENDING`.
 
@@ -1227,17 +1238,17 @@ Register the driver's vehicle. New vehicles start as `PENDING`.
 
 #### V2 — `GET /drivers/me/vehicle`
 
-**Role:** `DRIVER` · **Status:** Planned
+**Role:** `DRIVER` · **Status:** Implemented
 
 **Response — `200 OK`** — `Vehicle`.
 
-**Errors:** `404` when the driver has no vehicle.
+**Errors:** `404 VEHICLE_NOT_FOUND`.
 
 ---
 
 #### V3 — `PATCH /drivers/me/vehicle`
 
-**Role:** `DRIVER` · **Status:** Planned
+**Role:** `DRIVER` · **Status:** Implemented
 
 **Request body** (at least one field)
 
@@ -1253,19 +1264,20 @@ offline and unavailable until an admin re-approves.
 
 **Response — `200 OK`** — `Vehicle`.
 
-**Errors:** `409 PLATE_TAKEN`; `409` if the driver has an active ride.
+**Errors:** `404 VEHICLE_NOT_FOUND`; `409 PLATE_TAKEN`;
+`409 DRIVER_HAS_ACTIVE_RIDE`.
 
 ---
 
 #### V4 — `DELETE /drivers/me/vehicle`
 
-**Role:** `DRIVER` · **Status:** Planned
+**Role:** `DRIVER` · **Status:** Implemented
 
 Remove the vehicle. The driver is forced offline and unavailable.
 
 **Response — `204 No Content`.**
 
-**Errors:** `409` if the driver has an active ride.
+**Errors:** `404 VEHICLE_NOT_FOUND`; `409 DRIVER_HAS_ACTIVE_RIDE`.
 
 ---
 
@@ -2050,13 +2062,13 @@ implementation. The current document makes the assumption noted in each row.
 | Health | — | `GET /` | — |
 | User / auth | `User` | 7 — `/auth/*` | — |
 | Driver | `Driver` | 11 — D1–D11 | — |
-| Vehicle | `Vehicle` | No | 4 — V1–V4 |
+| Vehicle | `Vehicle` | 4 — V1–V4 | — |
 | Ride | `Ride` | No | 12 — R1–R12 |
 | Payment | `Payment` | No | 7 — P1–P7 |
 | Rating | `ratings` | D9, D11 | R11, R12 |
 | Admin | all | No | 16 — AD1–AD16 |
 
-**19 endpoints are implemented and 39 are planned.**
+**23 endpoints are implemented and 35 are planned.**
 
 Supporting pieces that already exist for future routes:
 
@@ -2067,7 +2079,8 @@ Supporting pieces that already exist for future routes:
   `400` responses.
 - `PrismaService` — global module, connects with the `pg` adapter.
 - `@CurrentUser()` — injects `{ id, email, role }` from the access token.
-- Jest + ts-jest — driver service unit tests with a mocked Prisma client.
+- Jest + ts-jest — driver and vehicle service unit tests with a mocked Prisma
+  client.
 
 When adding routes for the remaining resources, keep the existing conventions:
 `@Controller("<resource>")`, Zod schemas per DTO, `PublicUser`-style explicit

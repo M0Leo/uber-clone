@@ -5,10 +5,10 @@ info:
   description: |
     Complete API contract for the Uber Clone NestJS API.
 
-    - **Implemented:** authentication, profile management, and the driver
-      workspace (D1-D11).
-    - **Planned:** vehicles (V1-V4), rides (R1-R12), payments (P1-P7), and
-      administration (AD1-AD16).
+    - **Implemented:** authentication, profile management, the driver workspace
+      (D1-D11), and vehicle management (V1-V4).
+    - **Planned:** rides (R1-R12), payments (P1-P7), and administration
+      (AD1-AD16).
 
     Operations are marked with `x-implementation-status` and, where applicable,
     `x-endpoint-id` from `docs/API.md`. All protected operations use
@@ -723,7 +723,7 @@ paths:
       description: Registers the driver's single vehicle. New vehicles start as `PENDING`.
       operationId: createVehicle
       x-endpoint-id: V1
-      x-implementation-status: planned
+      x-implementation-status: implemented
       x-required-role: DRIVER
       requestBody:
         required: true
@@ -756,7 +756,7 @@ paths:
       summary: Get my vehicle (V2)
       operationId: getMyVehicle
       x-endpoint-id: V2
-      x-implementation-status: planned
+      x-implementation-status: implemented
       x-required-role: DRIVER
       responses:
         '200':
@@ -783,7 +783,7 @@ paths:
         re-approves it.
       operationId: updateMyVehicle
       x-endpoint-id: V3
-      x-implementation-status: planned
+      x-implementation-status: implemented
       x-required-role: DRIVER
       requestBody:
         required: true
@@ -817,7 +817,7 @@ paths:
       description: Removes the vehicle and forces the driver offline and unavailable.
       operationId: deleteMyVehicle
       x-endpoint-id: V4
-      x-implementation-status: planned
+      x-implementation-status: implemented
       x-required-role: DRIVER
       responses:
         '204':
