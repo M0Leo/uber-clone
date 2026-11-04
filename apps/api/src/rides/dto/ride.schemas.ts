@@ -39,5 +39,10 @@ export const createRideSchema = z
     path: ["dropoff"],
   });
 
+export const updateRideFareSchema = z.object({
+  fare: z.number().int().min(1).max(1_000_000),
+});
+
 export type EstimateRideInput = z.infer<typeof estimateRideSchema>;
 export type CreateRideInput = z.infer<typeof createRideSchema>;
+export type UpdateRideFareInput = z.infer<typeof updateRideFareSchema>;

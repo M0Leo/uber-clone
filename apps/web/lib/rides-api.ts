@@ -5,6 +5,7 @@ import type {
   EstimateRideInput,
   FareEstimate,
   Ride,
+  UpdateRideFareInput,
 } from "./ride-types"
 
 export const ridesApi = {
@@ -26,5 +27,20 @@ export const ridesApi = {
 
   active(token: string) {
     return apiRequest<ActiveRideResponse>("/rides/active", { token })
+  },
+
+  updateFare(rideId: string, input: UpdateRideFareInput, token: string) {
+    return apiRequest<Ride>(`/rides/${rideId}/fare`, {
+      method: "PATCH",
+      body: input,
+      token,
+    })
+  },
+
+  cancel(rideId: string, token: string) {
+    return apiRequest<Ride>(`/rides/${rideId}/cancel`, {
+      method: "POST",
+      token,
+    })
   },
 }

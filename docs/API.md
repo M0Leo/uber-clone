@@ -6,7 +6,8 @@ It has two parts:
 - **Implemented** — authentication, profile management, the driver workspace
   (profile, status, location, nearby requests, ride history, earnings, and
   ratings), vehicle registration/management, and rider fare estimates, ride
-  requests, and active-ride lookup, matching the code today.
+  requests, fare updates, cancellation, and active-ride lookup, matching the
+  code today.
 - **Planned** — the remaining ride lifecycle, payments, ratings, and
   administration. These endpoints are the implementation backlog.
 
@@ -169,6 +170,8 @@ details:
 | `POST` | `/rides/estimate` | `RIDER` | Estimate fare, distance, and duration |
 | `POST` | `/rides` | `RIDER` | Request a ride |
 | `GET` | `/rides/active` | `RIDER`/`DRIVER` | Get the current active ride |
+| `PATCH` | `/rides/:rideId/fare` | `RIDER` | Update the offered fare while searching |
+| `POST` | `/rides/:rideId/cancel` | `RIDER` | Cancel an unstarted ride |
 
 > "Public" routes still accept and ignore an access token. "Bearer" routes
 > require `Authorization: Bearer <accessToken>`.
@@ -744,6 +747,7 @@ envelope (existing endpoints do not emit it yet):
 | `VEHICLE_NOT_APPROVED` | 409 | Driver cannot go online without an approved vehicle |
 | `DRIVER_HAS_ACTIVE_RIDE` | 409 | Vehicle cannot change during an active ride |
 | `DRIVER_NOT_AVAILABLE` | 409 | Driver is offline, busy, or has no approved vehicle |
+| `RIDE_NOT_FOUND` | 404 | Ride does not exist or is not owned by the caller |
 | `RIDE_ALREADY_ACTIVE` | 409 | Rider already has a non-terminal ride |
 | `RIDE_NOT_AVAILABLE` | 409 | Ride was already accepted/cancelled |
 | `INVALID_RIDE_STATUS` | 409 | Transition not allowed from the current status |
@@ -932,6 +936,8 @@ type Rating = {
 | R1 | `POST` | `/rides/estimate` | `RIDER` | Fare/distance estimate |
 | R2 | `POST` | `/rides` | `RIDER` | Request a ride |
 | R3 | `GET` | `/rides/active` | `RIDER`/`DRIVER` | Current active ride, if any |
+| R9 | `POST` | `/rides/:rideId/cancel` | `RIDER` | Cancel an unstarted ride |
+| R13 | `PATCH` | `/rides/:rideId/fare` | `RIDER` | Update the offered fare |
 
 #### Planned
 
@@ -942,7 +948,6 @@ type Rating = {
 | R6 | `POST` | `/rides/:rideId/accept` | `DRIVER` | Accept a ride |
 | R7 | `POST` | `/rides/:rideId/start` | `DRIVER` | Start the trip |
 | R8 | `POST` | `/rides/:rideId/complete` | `DRIVER` | Complete the trip and create payment |
-| R9 | `POST` | `/rides/:rideId/cancel` | Participant | Cancel or release a ride |
 | R10 | `GET` | `/rides/:rideId/tracking` | Participant | Driver location and ETA |
 | R11 | `POST` | `/rides/:rideId/rating` | `RIDER` | Rate the driver |
 | R12 | `GET` | `/rides/:rideId/rating` | Participant | Get the ride rating |
@@ -971,7 +976,7 @@ type Rating = {
 | AD16 | `GET` | `/admin/stats/revenue` | `ADMIN` | Revenue time series |
 
 
-**32 planned endpoints** across rides, payments, ratings, and admin.
+**31 planned endpoints** across rides, payments, ratings, and admin.
 
 ---
 
@@ -1506,31 +1511,52 @@ caller.
 
 #### R9 — `POST /rides/:rideId/cancel`
 
-**Role:** Rider owner, assigned driver, or `ADMIN` · **Status:** Planned
+**Role:** Rider owner · **Status:** Implemented
+
+Cancel an unstarted ride. The request has no body.
+
+**Rules**
+
+| Current status | Result |
+| --- | --- |
+| `REQUESTED`, `ACCEPTED` | `CANCELLED`; set `cancelledAt` and `cancellationReason: "RIDER_CANCELLED"` |
+| `IN_PROGRESS`, `COMPLETED`, `CANCELLED` | `409 INVALID_RIDE_STATUS` |
+
+**Side effects:** when an assigned driver exists, the driver is released and
+`Driver.isAvailable = Driver.isOnline`. Driver-initiated releases and admin
+force-cancellation remain planned.
+
+**Response — `200 OK`** — `Ride` with the new status.
+
+**Errors:** `404 RIDE_NOT_FOUND` when the ride is not owned by the caller;
+`409 INVALID_RIDE_STATUS`.
+
+---
+
+#### R13 — `PATCH /rides/:rideId/fare`
+
+**Role:** Rider owner · **Status:** Implemented
+
+Change the rider's fare offer while the ride is still searching for a driver.
+The rider can use −/+ one-EGP steps in the web client or submit a typed amount.
 
 **Request body**
 
 | Field | Type | Required | Rules |
 | --- | --- | --- | --- |
-| `reason` | string | Yes | Trimmed, 1–500 characters |
+| `fare` | integer | Yes | Whole EGP from `1` to `1,000,000` |
 
-**Rules by actor**
+**Rules**
 
-| Actor | Current status | Result |
-| --- | --- | --- |
-| `RIDER` | `REQUESTED`, `ACCEPTED` | `CANCELLED`; set `cancelledAt` and `cancellationReason` |
-| `DRIVER` | `ACCEPTED` | Release the ride: clear `driverId`/`acceptedAt`, return to `REQUESTED` for re-dispatch |
-| `DRIVER` | `IN_PROGRESS` | `409` — only an admin may force-cancel |
-| `ADMIN` | any non-terminal | `CANCELLED`; reason required |
-| any | `COMPLETED`, `CANCELLED` | `409 INVALID_RIDE_STATUS` |
+- The ride must belong to the caller and have status `REQUESTED`.
+- The exact submitted amount is stored as `estimatedFare`.
+- The fare is locked once the ride becomes `ACCEPTED`, so the driver does not
+  see a moving offer after accepting.
 
-**Side effects:** the driver is released and
-`Driver.isAvailable = Driver.isOnline`. Driver-initiated releases reset
-`requestedAt` to the current time so the ride gets a fresh matching window; use
-a `RideEvent` row to retain the original history. See the planned `RideEvent`
-model.
+**Response — `200 OK`** — the updated `Ride`.
 
-**Response — `200 OK`** — `Ride` with the new status.
+**Errors:** `404 RIDE_NOT_FOUND` when the ride is not owned by the caller;
+`409 INVALID_RIDE_STATUS` when the fare is locked.
 
 ---
 

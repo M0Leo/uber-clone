@@ -1,20 +1,12 @@
 import type { AuthUser } from "./auth-types"
 
 export type RideStatus =
-  | "REQUESTED"
-  | "ACCEPTED"
-  | "IN_PROGRESS"
-  | "COMPLETED"
-  | "CANCELLED"
+  "REQUESTED" | "ACCEPTED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED"
 
 export type PaymentMethod = "CASH" | "STRIPE"
 
 export type PaymentStatus =
-  | "PENDING"
-  | "PROCESSING"
-  | "COMPLETED"
-  | "FAILED"
-  | "REFUNDED"
+  "PENDING" | "PROCESSING" | "COMPLETED" | "FAILED" | "REFUNDED"
 
 export interface Place {
   latitude: number
@@ -106,6 +98,10 @@ export interface EstimateRideInput {
 export interface CreateRideInput extends EstimateRideInput {
   paymentMethod: PaymentMethod
   fare?: number
+}
+
+export interface UpdateRideFareInput {
+  fare: number
 }
 
 export interface ActiveRideResponse {

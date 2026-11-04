@@ -49,17 +49,14 @@ export function useActiveRide() {
   })
 }
 
-export function useRideEstimate(
-  pickup: Place | null,
-  dropoff: Place | null,
-) {
+export function useRideEstimate(pickup: Place | null, dropoff: Place | null) {
   const token = useAuthStore((state) => state.accessToken)
   const canEstimate = Boolean(
     token &&
-      pickup &&
-      dropoff &&
-      (pickup.latitude !== dropoff.latitude ||
-        pickup.longitude !== dropoff.longitude),
+    pickup &&
+    dropoff &&
+    (pickup.latitude !== dropoff.latitude ||
+      pickup.longitude !== dropoff.longitude)
   )
 
   return useQuery({
@@ -77,6 +74,50 @@ export function useRideEstimate(
   })
 }
 
+export function useUpdateRideFare() {
+  const token = useAuthStore((state) => state.accessToken)
+  const userId = useAuthStore((state) => state.user?.id)
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: ({ rideId, fare }: { rideId: string; fare: number }) => {
+      if (!token) {
+        throw new Error("Not authenticated")
+      }
+
+      return ridesApi.updateFare(rideId, { fare }, token)
+    },
+    onSuccess: (ride) => {
+      queryClient.setQueryData<ActiveRideResponse>(rideKeys.active(userId), {
+        ride,
+      })
+      void queryClient.invalidateQueries({ queryKey: rideKeys.all })
+    },
+  })
+}
+
+export function useCancelRide() {
+  const token = useAuthStore((state) => state.accessToken)
+  const userId = useAuthStore((state) => state.user?.id)
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (rideId: string) => {
+      if (!token) {
+        throw new Error("Not authenticated")
+      }
+
+      return ridesApi.cancel(rideId, token)
+    },
+    onSuccess: () => {
+      queryClient.setQueryData<ActiveRideResponse>(rideKeys.active(userId), {
+        ride: null,
+      })
+      void queryClient.invalidateQueries({ queryKey: rideKeys.all })
+    },
+  })
+}
+
 export function useCreateRide() {
   const token = useAuthStore((state) => state.accessToken)
   const userId = useAuthStore((state) => state.user?.id)
@@ -91,10 +132,9 @@ export function useCreateRide() {
       return ridesApi.create(input, token)
     },
     onSuccess: (ride) => {
-      queryClient.setQueryData<ActiveRideResponse>(
-        rideKeys.active(userId),
-        { ride },
-      )
+      queryClient.setQueryData<ActiveRideResponse>(rideKeys.active(userId), {
+        ride,
+      })
       void queryClient.invalidateQueries({ queryKey: rideKeys.all })
     },
   })

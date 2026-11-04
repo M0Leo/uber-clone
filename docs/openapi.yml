@@ -984,6 +984,47 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /rides/{rideId}/fare:
+    patch:
+      tags:
+        - Rides
+      summary: Update the offered fare (R13)
+      description: |
+        Changes the rider's offered fare while the ride is still `REQUESTED`.
+        The amount must be a whole EGP value from 1 to 1,000,000. The fare is
+        locked once a driver accepts, so the driver is not shown a moving offer.
+      operationId: updateRideFare
+      x-endpoint-id: R13
+      x-implementation-status: implemented
+      x-required-role: RIDER
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateRideFareRequest'
+      responses:
+        '200':
+          description: Fare updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ride'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /rides/{rideId}:
     get:
       tags:
@@ -1118,26 +1159,21 @@ paths:
     post:
       tags:
         - Rides
-      summary: Cancel or release a ride (R9)
+      summary: Cancel a ride (R9)
       description: |
-        Riders cancel before the trip starts. Drivers may release an accepted
-        ride for re-dispatch. Admins may cancel any non-terminal ride. A driver
-        cannot cancel an in-progress ride.
+        Cancels a `REQUESTED` or `ACCEPTED` ride owned by the caller. The ride
+        becomes `CANCELLED` with cancellation reason `RIDER_CANCELLED`, and an
+        assigned driver is made available again when online. Driver releases and
+        admin force-cancellation remain planned.
       operationId: cancelRide
       x-endpoint-id: R9
-      x-implementation-status: planned
-      x-required-role: Participant or ADMIN
+      x-implementation-status: implemented
+      x-required-role: RIDER
       parameters:
         - $ref: '#/components/parameters/RideId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CancelRideRequest'
       responses:
         '200':
-          description: Ride cancelled or released.
+          description: Ride cancelled.
           content:
             application/json:
               schema:
@@ -3669,6 +3705,18 @@ components:
             Optional whole-EGP rider fare. Stored as the ride's `estimatedFare`.
             The suggested estimate is advisory and is not a floor.
           example: 96
+
+    UpdateRideFareRequest:
+      type: object
+      required:
+        - fare
+      properties:
+        fare:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          description: New whole-EGP fare offer while the ride is `REQUESTED`.
+          example: 97
 
     CompleteRideRequest:
       type: object

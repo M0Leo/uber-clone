@@ -89,10 +89,7 @@ export default function HomePage() {
         <div className="grid gap-5 lg:grid-cols-[380px_minmax(0,1fr)] lg:grid-rows-[auto_auto]">
           <div className="order-1 lg:col-start-1 lg:row-start-1">
             {activeRideQuery.isLoading ? (
-              <Card
-                role="status"
-                className="animate-pulse rounded-2xl p-6"
-              >
+              <Card role="status" className="animate-pulse rounded-2xl p-6">
                 <span className="sr-only">Loading active ride</span>
                 <div aria-hidden className="space-y-3">
                   <div className="h-3 w-24 rounded-full bg-muted" />
@@ -111,8 +108,8 @@ export default function HomePage() {
                   </h2>
                   <p className="mt-1 text-sm text-muted-foreground">
                     Check your connection and try again. We won&apos;t start a
-                    new booking until we know whether you already have an
-                    active ride.
+                    new booking until we know whether you already have an active
+                    ride.
                   </p>
                 </div>
 
@@ -128,7 +125,7 @@ export default function HomePage() {
               </Card>
             ) : activeRide ? (
               <div className="space-y-3">
-                <ActiveRideCard ride={activeRide} />
+                <ActiveRideCard key={activeRide.id} ride={activeRide} />
 
                 {activeRideQuery.isError && (
                   <div
@@ -201,7 +198,7 @@ export default function HomePage() {
 
           <section
             aria-label="Map"
-            className="order-2 relative min-h-125 overflow-hidden rounded-2xl border bg-muted/30 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:min-h-155"
+            className="relative order-2 min-h-125 overflow-hidden rounded-2xl border bg-muted/30 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:min-h-155"
           >
             <RideMap
               pickup={mapPickup}

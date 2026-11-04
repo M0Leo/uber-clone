@@ -4,6 +4,9 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Param,
+  ParseUUIDPipe,
+  Patch,
   Post,
 } from "@nestjs/common";
 
@@ -14,8 +17,10 @@ import { ZodValidationPipe } from "../common/pipes/zod-validation.pipe";
 import {
   createRideSchema,
   estimateRideSchema,
+  updateRideFareSchema,
   type CreateRideInput,
   type EstimateRideInput,
+  type UpdateRideFareInput,
 } from "./dto/ride.schemas";
 import { RidesService } from "./rides.service";
 import type { ActiveRideResponse, FareEstimate } from "./rides.types";
@@ -47,5 +52,25 @@ export class RidesController {
   @Roles("RIDER", "DRIVER")
   getActiveRide(@CurrentUser() user: AuthUser): Promise<ActiveRideResponse> {
     return this.ridesService.getActiveRide(user);
+  }
+
+  @Patch(":rideId/fare")
+  @Roles("RIDER")
+  updateFare(
+    @CurrentUser() user: AuthUser,
+    @Param("rideId", new ParseUUIDPipe()) rideId: string,
+    @Body(new ZodValidationPipe(updateRideFareSchema)) dto: UpdateRideFareInput,
+  ): Promise<Ride> {
+    return this.ridesService.updateFare(user.id, rideId, dto);
+  }
+
+  @Post(":rideId/cancel")
+  @HttpCode(HttpStatus.OK)
+  @Roles("RIDER")
+  cancelRide(
+    @CurrentUser() user: AuthUser,
+    @Param("rideId", new ParseUUIDPipe()) rideId: string,
+  ): Promise<Ride> {
+    return this.ridesService.cancelRide(user.id, rideId);
   }
 }

@@ -11,6 +11,7 @@ import { PrismaService } from "../prisma/prisma.service";
 import type {
   CreateRideInput,
   EstimateRideInput,
+  UpdateRideFareInput,
 } from "./dto/ride.schemas";
 import { calculateFare, readPricingConfig } from "./pricing";
 import type { ActiveRideResponse, FareEstimate } from "./rides.types";
@@ -91,6 +92,117 @@ export class RidesService {
               : estimate.estimatedFare,
           surgeMultiplier: estimate.surgeMultiplier,
         },
+        include: driverRideInclude,
+      });
+    });
+
+    return mapRide(ride);
+  }
+
+  async updateFare(
+    userId: string,
+    rideId: string,
+    dto: UpdateRideFareInput,
+  ): Promise<Ride> {
+    const ride = await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.ride.findFirst({
+        where: { id: rideId, riderId: userId },
+        select: { status: true },
+      });
+
+      if (!existing) {
+        throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+      }
+
+      if (existing.status !== "REQUESTED") {
+        throw new DomainException(
+          409,
+          "INVALID_RIDE_STATUS",
+          "The fare can no longer be changed",
+        );
+      }
+
+      const updated = await tx.ride.updateMany({
+        where: { id: rideId, riderId: userId, status: "REQUESTED" },
+        data: { estimatedFare: dto.fare.toFixed(2) },
+      });
+
+      if (updated.count === 0) {
+        throw new DomainException(
+          409,
+          "INVALID_RIDE_STATUS",
+          "The fare can no longer be changed",
+        );
+      }
+
+      return tx.ride.findUniqueOrThrow({
+        where: { id: rideId },
+        include: driverRideInclude,
+      });
+    });
+
+    return mapRide(ride);
+  }
+
+  async cancelRide(userId: string, rideId: string): Promise<Ride> {
+    const ride = await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.ride.findFirst({
+        where: { id: rideId, riderId: userId },
+        select: { status: true, driverId: true },
+      });
+
+      if (!existing) {
+        throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+      }
+
+      if (
+        existing.status !== "REQUESTED" &&
+        existing.status !== "ACCEPTED"
+      ) {
+        throw new DomainException(
+          409,
+          "INVALID_RIDE_STATUS",
+          "This ride can no longer be cancelled",
+        );
+      }
+
+      const updated = await tx.ride.updateMany({
+        where: {
+          id: rideId,
+          riderId: userId,
+          status: { in: ["REQUESTED", "ACCEPTED"] },
+        },
+        data: {
+          status: "CANCELLED",
+          cancelledAt: new Date(),
+          cancellationReason: "RIDER_CANCELLED",
+        },
+      });
+
+      if (updated.count === 0) {
+        throw new DomainException(
+          409,
+          "INVALID_RIDE_STATUS",
+          "This ride can no longer be cancelled",
+        );
+      }
+
+      if (existing.driverId) {
+        const driver = await tx.driver.findUnique({
+          where: { id: existing.driverId },
+          select: { isOnline: true },
+        });
+
+        if (driver) {
+          await tx.driver.update({
+            where: { id: existing.driverId },
+            data: { isAvailable: driver.isOnline },
+          });
+        }
+      }
+
+      return tx.ride.findUniqueOrThrow({
+        where: { id: rideId },
         include: driverRideInclude,
       });
     });
