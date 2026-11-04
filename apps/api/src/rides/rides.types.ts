@@ -1,4 +1,4 @@
-import type { Ride } from "../drivers/drivers.types";
+import type { Payment, Ride } from "../drivers/drivers.types";
 
 export interface RouteGeometry {
   type: "LineString";
@@ -22,4 +22,9 @@ export interface FareEstimate {
 
 export interface ActiveRideResponse {
   ride: Ride | null;
+}
+
+export interface RideCompletionResponse {
+  ride: Ride;
+  payment: Payment;
 }

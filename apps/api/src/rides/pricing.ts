@@ -65,6 +65,12 @@ export function readPricingConfig(config: ConfigService): PricingConfig {
   };
 }
 
+export function readCommissionRate(config: ConfigService): number {
+  const rate = readNumber(config, "COMMISSION_RATE", 0.2);
+
+  return Math.min(1, Math.max(0, rate));
+}
+
 export function calculateFare(
   pickup: Place,
   dropoff: Place,

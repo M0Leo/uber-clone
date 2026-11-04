@@ -964,8 +964,10 @@ paths:
       summary: Get my active ride (R3)
       description: |
         Returns the caller's current non-terminal ride, or `null`. Rider lookup
-        expires stale `REQUESTED` rides first, using the same lazy rule as R2. A
-        driver without a driver profile gets `{ "ride": null }`.
+        expires stale `REQUESTED` rides first, using the same lazy rule as R2.
+        For a rider, a ride completed within the last 60 seconds is also returned
+        so the app can show the completed state and final fare. A driver without
+        a driver profile gets `{ "ride": null }`.
       operationId: getActiveRide
       x-endpoint-id: R3
       x-implementation-status: implemented
@@ -1062,7 +1064,7 @@ paths:
         A lost race returns `409 RIDE_NOT_AVAILABLE`.
       operationId: acceptRide
       x-endpoint-id: R6
-      x-implementation-status: planned
+      x-implementation-status: implemented
       x-required-role: DRIVER
       parameters:
         - $ref: '#/components/parameters/RideId'
@@ -1092,7 +1094,7 @@ paths:
       description: Starts an accepted ride assigned to the caller.
       operationId: startRide
       x-endpoint-id: R7
-      x-implementation-status: planned
+      x-implementation-status: implemented
       x-required-role: DRIVER
       parameters:
         - $ref: '#/components/parameters/RideId'
@@ -1120,12 +1122,13 @@ paths:
         - Rides
       summary: Complete a ride (R8)
       description: |
-        Completes an in-progress ride, computes the final fare, creates the
-        payment record, increments the driver's total rides, and restores
-        availability.
+        Completes an in-progress ride assigned to the caller. The accepted offer
+        (`estimatedFare`) is used as `finalFare`; actual distance and duration are
+        recorded for reporting. Creates the payment record, increments the
+        driver's total rides, and restores availability.
       operationId: completeRide
       x-endpoint-id: R8
-      x-implementation-status: planned
+      x-implementation-status: implemented
       x-required-role: DRIVER
       parameters:
         - $ref: '#/components/parameters/RideId'

@@ -107,7 +107,9 @@ export function mapRide(ride: DriverRideRow): Ride {
   };
 }
 
-function mapPayment(payment: DriverRideRow["payments"][number]): Payment {
+export function mapPayment(
+  payment: DriverRideRow["payments"][number],
+): Payment {
   return {
     id: payment.id,
     rideId: payment.rideId,

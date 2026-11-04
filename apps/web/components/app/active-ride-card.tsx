@@ -419,9 +419,14 @@ export function ActiveRideCard({ ride }: { ride: Ride }) {
         </form>
       ) : (
         <div className="mt-5 flex items-center justify-between gap-3 border-t pt-4">
-          <span className="text-sm text-muted-foreground">Estimated fare</span>
+          <span className="text-sm text-muted-foreground">
+            {ride.status === "COMPLETED" ? "Final fare" : "Estimated fare"}
+          </span>
           <span className="text-lg font-semibold">
-            {ride.currency} {ride.estimatedFare}
+            {ride.currency}{" "}
+            {ride.status === "COMPLETED"
+              ? (ride.finalFare ?? ride.estimatedFare)
+              : ride.estimatedFare}
           </span>
         </div>
       )}

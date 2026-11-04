@@ -15,15 +15,21 @@ import { Roles } from "../auth/decorators/roles.decorator";
 import type { AuthUser } from "../auth/types/auth-user.type";
 import { ZodValidationPipe } from "../common/pipes/zod-validation.pipe";
 import {
+  completeRideSchema,
   createRideSchema,
   estimateRideSchema,
   updateRideFareSchema,
+  type CompleteRideInput,
   type CreateRideInput,
   type EstimateRideInput,
   type UpdateRideFareInput,
 } from "./dto/ride.schemas";
 import { RidesService } from "./rides.service";
-import type { ActiveRideResponse, FareEstimate } from "./rides.types";
+import type {
+  ActiveRideResponse,
+  FareEstimate,
+  RideCompletionResponse,
+} from "./rides.types";
 import type { Ride } from "../drivers/drivers.types";
 
 @Controller("rides")
@@ -52,6 +58,37 @@ export class RidesController {
   @Roles("RIDER", "DRIVER")
   getActiveRide(@CurrentUser() user: AuthUser): Promise<ActiveRideResponse> {
     return this.ridesService.getActiveRide(user);
+  }
+
+  @Post(":rideId/accept")
+  @HttpCode(HttpStatus.OK)
+  @Roles("DRIVER")
+  acceptRide(
+    @CurrentUser() user: AuthUser,
+    @Param("rideId", new ParseUUIDPipe()) rideId: string,
+  ): Promise<Ride> {
+    return this.ridesService.acceptRide(user.id, rideId);
+  }
+
+  @Post(":rideId/start")
+  @HttpCode(HttpStatus.OK)
+  @Roles("DRIVER")
+  startRide(
+    @CurrentUser() user: AuthUser,
+    @Param("rideId", new ParseUUIDPipe()) rideId: string,
+  ): Promise<Ride> {
+    return this.ridesService.startRide(user.id, rideId);
+  }
+
+  @Post(":rideId/complete")
+  @HttpCode(HttpStatus.OK)
+  @Roles("DRIVER")
+  completeRide(
+    @CurrentUser() user: AuthUser,
+    @Param("rideId", new ParseUUIDPipe()) rideId: string,
+    @Body(new ZodValidationPipe(completeRideSchema)) dto: CompleteRideInput,
+  ): Promise<RideCompletionResponse> {
+    return this.ridesService.completeRide(user.id, rideId, dto);
   }
 
   @Patch(":rideId/fare")

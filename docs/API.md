@@ -5,10 +5,10 @@ It has two parts:
 
 - **Implemented** — authentication, profile management, the driver workspace
   (profile, status, location, nearby requests, ride history, earnings, and
-  ratings), vehicle registration/management, and rider fare estimates, ride
-  requests, fare updates, cancellation, and active-ride lookup, matching the
-  code today.
-- **Planned** — the remaining ride lifecycle, payments, ratings, and
+  ratings), vehicle registration/management, rider fare estimates, ride
+  requests, fare updates, cancellation, active-ride lookup, and the driver
+  accept/start/complete lifecycle, matching the code today.
+- **Planned** — ride history/details and tracking, payments, ratings, and
   administration. These endpoints are the implementation backlog.
 
 Each endpoint lists its role, request/response contract, state transitions, and
@@ -936,6 +936,9 @@ type Rating = {
 | R1 | `POST` | `/rides/estimate` | `RIDER` | Fare/distance estimate |
 | R2 | `POST` | `/rides` | `RIDER` | Request a ride |
 | R3 | `GET` | `/rides/active` | `RIDER`/`DRIVER` | Current active ride, if any |
+| R6 | `POST` | `/rides/:rideId/accept` | `DRIVER` | Accept a ride |
+| R7 | `POST` | `/rides/:rideId/start` | `DRIVER` | Start the trip |
+| R8 | `POST` | `/rides/:rideId/complete` | `DRIVER` | Complete the trip and create payment |
 | R9 | `POST` | `/rides/:rideId/cancel` | `RIDER` | Cancel an unstarted ride |
 | R13 | `PATCH` | `/rides/:rideId/fare` | `RIDER` | Update the offered fare |
 
@@ -945,9 +948,6 @@ type Rating = {
 | --- | --- | --- | --- | --- |
 | R4 | `GET` | `/rides` | `RIDER`/`DRIVER` | Role-scoped ride history |
 | R5 | `GET` | `/rides/:rideId` | Participant | Ride details |
-| R6 | `POST` | `/rides/:rideId/accept` | `DRIVER` | Accept a ride |
-| R7 | `POST` | `/rides/:rideId/start` | `DRIVER` | Start the trip |
-| R8 | `POST` | `/rides/:rideId/complete` | `DRIVER` | Complete the trip and create payment |
 | R10 | `GET` | `/rides/:rideId/tracking` | Participant | Driver location and ETA |
 | R11 | `POST` | `/rides/:rideId/rating` | `RIDER` | Rate the driver |
 | R12 | `GET` | `/rides/:rideId/rating` | Participant | Get the ride rating |
@@ -976,7 +976,7 @@ type Rating = {
 | AD16 | `GET` | `/admin/stats/revenue` | `ADMIN` | Revenue time series |
 
 
-**31 planned endpoints** across rides, payments, ratings, and admin.
+**28 planned endpoints** across rides, payments, ratings, and admin.
 
 ---
 
@@ -1397,7 +1397,10 @@ Create a ride request. Initial status is `REQUESTED`.
 
 Return the caller's current non-terminal ride, so a mobile app can resume after
 a restart. Rider lookup expires stale `REQUESTED` rides first, using the same
-lazy rule as R2. A driver without a driver profile gets `{ "ride": null }`.
+lazy rule as R2. For a rider, a ride completed within the last 60 seconds is
+also returned so the app can show the completed state and final fare; after
+that window the lookup returns `null`. A driver without a driver profile gets
+`{ "ride": null }`.
 
 **Response — `200 OK`**
 
@@ -1435,7 +1438,7 @@ to them. Admins use `GET /admin/rides` instead.
 
 #### R6 — `POST /rides/:rideId/accept`
 
-**Role:** `DRIVER` · **Status:** Planned
+**Role:** `DRIVER` · **Status:** Implemented
 
 Claim an open ride.
 
@@ -1452,14 +1455,14 @@ Claim an open ride.
 
 **Response — `200 OK`** — `Ride`.
 
-**Errors:** `409 DRIVER_NOT_AVAILABLE`, `409 RIDE_NOT_AVAILABLE`,
-`409 INVALID_RIDE_STATUS`.
+**Errors:** `404 DRIVER_PROFILE_NOT_FOUND`, `404 RIDE_NOT_FOUND`,
+`409 DRIVER_NOT_AVAILABLE`, `409 RIDE_NOT_AVAILABLE`.
 
 ---
 
 #### R7 — `POST /rides/:rideId/start`
 
-**Role:** Assigned `DRIVER` · **Status:** Planned
+**Role:** Assigned `DRIVER` · **Status:** Implemented
 
 Start the trip.
 
@@ -1469,13 +1472,14 @@ Start the trip.
 
 **Response — `200 OK`** — `Ride`.
 
-**Errors:** `409 INVALID_RIDE_STATUS`.
+**Errors:** `404 DRIVER_PROFILE_NOT_FOUND`, `404 RIDE_NOT_FOUND`,
+`409 INVALID_RIDE_STATUS`.
 
 ---
 
 #### R8 — `POST /rides/:rideId/complete`
 
-**Role:** Assigned `DRIVER` · **Status:** Planned
+**Role:** Assigned `DRIVER` · **Status:** Implemented
 
 Complete the trip and create the payment record.
 
@@ -1483,20 +1487,21 @@ Complete the trip and create the payment record.
 
 | Field | Type | Required | Rules |
 | --- | --- | --- | --- |
-| `actualDistance` | string | Yes | Positive decimal, kilometres |
+| `actualDistance` | string | Yes | Positive decimal with two places, kilometres |
 | `actualDuration` | number | Yes | Positive integer, minutes |
 
 **Rules**
 
 - Ride must be `IN_PROGRESS` and assigned to the caller.
-- The server computes `finalFare` from the pricing rules; the client does not
-  send a fare.
+- `finalFare` is the accepted offer stored in `estimatedFare`; the fare is
+  locked when the driver accepts, so completion does not silently change the
+  rider's price. Actual distance and duration are recorded for reporting.
 - Creates one `Payment` with `method` from the ride, `amount = finalFare`,
-  `commission = amount × commissionRate`, and
+  `commission = amount × COMMISSION_RATE`, and
   `driverEarnings = amount − commission`. Initial payment status is `PENDING`.
 - Increments `Driver.totalRides` and restores
   `Driver.isAvailable = Driver.isOnline`.
-- Sets `completedAt` (requires schema change).
+- Sets `completedAt`.
 
 **Response — `200 OK`**
 
@@ -1504,8 +1509,9 @@ Complete the trip and create the payment record.
 { "ride": { "...": "Ride" }, "payment": { "...": "Payment" } }
 ```
 
-**Errors:** `409 INVALID_RIDE_STATUS`, `409` if the ride is not assigned to the
-caller.
+**Errors:** `404 DRIVER_PROFILE_NOT_FOUND`, `404 RIDE_NOT_FOUND`,
+`409 INVALID_RIDE_STATUS` if the ride is not in progress or is not assigned to
+the caller.
 
 ---
 

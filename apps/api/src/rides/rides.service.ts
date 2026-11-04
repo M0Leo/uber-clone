@@ -3,21 +3,27 @@ import { ConfigService } from "@nestjs/config";
 
 import type { AuthUser } from "../auth/types/auth-user.type";
 import { DomainException } from "../common/exceptions/domain.exception";
-import { mapRide } from "../drivers/driver.mapper";
+import { mapPayment, mapRide } from "../drivers/driver.mapper";
 import { driverRideInclude } from "../drivers/driver.select";
 import type { Ride } from "../drivers/drivers.types";
 import { Prisma } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import type {
+  CompleteRideInput,
   CreateRideInput,
   EstimateRideInput,
   UpdateRideFareInput,
 } from "./dto/ride.schemas";
-import { calculateFare, readPricingConfig } from "./pricing";
-import type { ActiveRideResponse, FareEstimate } from "./rides.types";
+import { calculateFare, readCommissionRate, readPricingConfig } from "./pricing";
+import type {
+  ActiveRideResponse,
+  FareEstimate,
+  RideCompletionResponse,
+} from "./rides.types";
 import { RoutingService } from "./routing.service";
 
 const ACTIVE_RIDE_STATUSES = ["REQUESTED", "ACCEPTED", "IN_PROGRESS"] as const;
+const COMPLETED_RIDE_VISIBLE_MS = 60 * 1000;
 
 type RideClient = Pick<Prisma.TransactionClient, "ride">;
 
@@ -210,14 +216,253 @@ export class RidesService {
     return mapRide(ride);
   }
 
+  async acceptRide(userId: string, rideId: string): Promise<Ride> {
+    const ride = await this.prisma.$transaction(async (tx) => {
+      const driver = await this.requireAvailableDriver(tx, userId);
+
+      // Serialize this driver's accept attempts across API instances. The
+      // conditional availability update below is the second guard against two
+      // requests both claiming a ride for the same driver.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`driver:${driver.id}`}))`;
+
+      const currentDriver = await this.requireAvailableDriver(tx, userId);
+      const reserved = await tx.driver.updateMany({
+        where: {
+          id: currentDriver.id,
+          isOnline: true,
+          isAvailable: true,
+        },
+        data: { isAvailable: false },
+      });
+
+      if (reserved.count === 0) {
+        throw new DomainException(
+          409,
+          "DRIVER_NOT_AVAILABLE",
+          "Driver is not available to accept a ride",
+        );
+      }
+
+      const activeRide = await tx.ride.findFirst({
+        where: {
+          driverId: currentDriver.id,
+          status: { in: ["ACCEPTED", "IN_PROGRESS"] },
+        },
+        select: { id: true },
+      });
+
+      if (activeRide) {
+        throw new DomainException(
+          409,
+          "DRIVER_NOT_AVAILABLE",
+          "You already have an active ride",
+        );
+      }
+
+      const requestedRide = await tx.ride.findUnique({
+        where: { id: rideId },
+        select: { id: true, status: true, driverId: true },
+      });
+
+      if (!requestedRide) {
+        throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+      }
+
+      if (
+        requestedRide.status !== "REQUESTED" ||
+        requestedRide.driverId !== null
+      ) {
+        throw new DomainException(
+          409,
+          "RIDE_NOT_AVAILABLE",
+          "This ride is no longer available",
+        );
+      }
+
+      const accepted = await tx.ride.updateMany({
+        where: { id: rideId, status: "REQUESTED", driverId: null },
+        data: {
+          driverId: currentDriver.id,
+          status: "ACCEPTED",
+          acceptedAt: new Date(),
+        },
+      });
+
+      if (accepted.count === 0) {
+        throw new DomainException(
+          409,
+          "RIDE_NOT_AVAILABLE",
+          "This ride is no longer available",
+        );
+      }
+
+      return tx.ride.findUniqueOrThrow({
+        where: { id: rideId },
+        include: driverRideInclude,
+      });
+    });
+
+    return mapRide(ride);
+  }
+
+  async startRide(userId: string, rideId: string): Promise<Ride> {
+    const ride = await this.prisma.$transaction(async (tx) => {
+      const driver = await this.requireDriverId(tx, userId);
+      const existing = await tx.ride.findUnique({
+        where: { id: rideId },
+        select: { id: true, driverId: true, status: true },
+      });
+
+      if (!existing) {
+        throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+      }
+
+      if (
+        existing.status !== "ACCEPTED" ||
+        existing.driverId !== driver.id
+      ) {
+        throw new DomainException(
+          409,
+          "INVALID_RIDE_STATUS",
+          "This ride cannot be started",
+        );
+      }
+
+      const started = await tx.ride.updateMany({
+        where: {
+          id: rideId,
+          driverId: driver.id,
+          status: "ACCEPTED",
+        },
+        data: { status: "IN_PROGRESS", startedAt: new Date() },
+      });
+
+      if (started.count === 0) {
+        throw new DomainException(
+          409,
+          "INVALID_RIDE_STATUS",
+          "This ride cannot be started",
+        );
+      }
+
+      return tx.ride.findUniqueOrThrow({
+        where: { id: rideId },
+        include: driverRideInclude,
+      });
+    });
+
+    return mapRide(ride);
+  }
+
+  async completeRide(
+    userId: string,
+    rideId: string,
+    dto: CompleteRideInput,
+  ): Promise<RideCompletionResponse> {
+    return this.prisma.$transaction(async (tx) => {
+      const driver = await this.requireDriverId(tx, userId);
+      const existing = await tx.ride.findUnique({
+        where: { id: rideId },
+        select: {
+          id: true,
+          riderId: true,
+          driverId: true,
+          status: true,
+          currency: true,
+          paymentMethod: true,
+          estimatedFare: true,
+        },
+      });
+
+      if (!existing) {
+        throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+      }
+
+      if (
+        existing.status !== "IN_PROGRESS" ||
+        existing.driverId !== driver.id
+      ) {
+        throw new DomainException(
+          409,
+          "INVALID_RIDE_STATUS",
+          "This ride cannot be completed",
+        );
+      }
+
+      // The accepted offer is the agreed fare. Actual distance and duration are
+      // retained for reporting, but do not silently change the rider's price.
+      const finalFare = existing.estimatedFare;
+      const commission = finalFare
+        .mul(readCommissionRate(this.config))
+        .toDecimalPlaces(2);
+      const driverEarnings = finalFare.minus(commission);
+
+      const completed = await tx.ride.updateMany({
+        where: {
+          id: rideId,
+          driverId: driver.id,
+          status: "IN_PROGRESS",
+        },
+        data: {
+          status: "COMPLETED",
+          actualDistance: dto.actualDistance,
+          actualDuration: dto.actualDuration,
+          finalFare,
+          completedAt: new Date(),
+        },
+      });
+
+      if (completed.count === 0) {
+        throw new DomainException(
+          409,
+          "INVALID_RIDE_STATUS",
+          "This ride cannot be completed",
+        );
+      }
+
+      const payment = await tx.payment.create({
+        data: {
+          rideId,
+          riderId: existing.riderId,
+          driverId: driver.id,
+          amount: finalFare,
+          currency: existing.currency,
+          commission,
+          driverEarnings,
+          method: existing.paymentMethod,
+          status: "PENDING",
+        },
+      });
+
+      await tx.driver.update({
+        where: { id: driver.id },
+        data: {
+          totalRides: { increment: 1 },
+          isAvailable: driver.isOnline,
+        },
+      });
+
+      const ride = await tx.ride.findUniqueOrThrow({
+        where: { id: rideId },
+        include: driverRideInclude,
+      });
+
+      return { ride: mapRide(ride), payment: mapPayment(payment) };
+    });
+  }
+
   async getActiveRide(user: AuthUser): Promise<ActiveRideResponse> {
     let where: Prisma.RideWhereInput;
 
     if (user.role === "RIDER") {
       await this.expireStaleRequests(this.prisma, user.id);
+      const completedSince = new Date(Date.now() - COMPLETED_RIDE_VISIBLE_MS);
       where = {
         riderId: user.id,
-        status: { in: [...ACTIVE_RIDE_STATUSES] },
+        OR: [
+          { status: { in: [...ACTIVE_RIDE_STATUSES] } },
+          { status: "COMPLETED", completedAt: { gte: completedSince } },
+        ],
       };
     } else {
       const driver = await this.prisma.driver.findUnique({
@@ -242,6 +487,63 @@ export class RidesService {
     });
 
     return { ride: ride ? mapRide(ride) : null };
+  }
+
+  private async requireDriverId(
+    client: Pick<Prisma.TransactionClient, "driver">,
+    userId: string,
+  ) {
+    const driver = await client.driver.findUnique({
+      where: { userId },
+      select: { id: true, isOnline: true },
+    });
+
+    if (!driver) {
+      throw new DomainException(
+        404,
+        "DRIVER_PROFILE_NOT_FOUND",
+        "Driver profile not found",
+      );
+    }
+
+    return driver;
+  }
+
+  private async requireAvailableDriver(
+    client: Pick<Prisma.TransactionClient, "driver">,
+    userId: string,
+  ) {
+    const driver = await client.driver.findUnique({
+      where: { userId },
+      select: {
+        id: true,
+        isOnline: true,
+        isAvailable: true,
+        vehicle: { select: { approvalStatus: true } },
+      },
+    });
+
+    if (!driver) {
+      throw new DomainException(
+        404,
+        "DRIVER_PROFILE_NOT_FOUND",
+        "Driver profile not found",
+      );
+    }
+
+    if (
+      !driver.isOnline ||
+      !driver.isAvailable ||
+      driver.vehicle?.approvalStatus !== "APPROVED"
+    ) {
+      throw new DomainException(
+        409,
+        "DRIVER_NOT_AVAILABLE",
+        "Driver is not available to accept a ride",
+      );
+    }
+
+    return driver;
   }
 
   private async expireStaleRequests(
