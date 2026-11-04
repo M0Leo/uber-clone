@@ -2,6 +2,7 @@ import type { Place } from "./ride-types"
 
 interface PlacesResponse {
   results: Place[]
+  error?: string
 }
 
 export async function searchPlaces(
@@ -18,7 +19,19 @@ export async function searchPlaces(
   )
 
   if (!response.ok) {
-    throw new Error("Place search failed")
+    let message = "Place search failed"
+
+    try {
+      const payload = (await response.json()) as PlacesResponse
+
+      if (typeof payload.error === "string" && payload.error.length > 0) {
+        message = payload.error
+      }
+    } catch {
+      // Keep the generic message when the error body is not JSON.
+    }
+
+    throw new Error(message)
   }
 
   const data = (await response.json()) as PlacesResponse

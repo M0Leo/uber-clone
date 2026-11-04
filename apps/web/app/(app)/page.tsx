@@ -70,8 +70,49 @@ export default function HomePage() {
                   <div className="mt-6 h-11 rounded-xl bg-muted" />
                 </div>
               </Card>
+            ) : activeRideQuery.isError && !activeRide ? (
+              <Card role="alert" className="rounded-2xl p-6">
+                <div>
+                  <h2 className="text-lg font-semibold tracking-[-0.02em]">
+                    Couldn&apos;t load your ride
+                  </h2>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    Check your connection and try again. We won&apos;t start a
+                    new booking until we know whether you already have an
+                    active ride.
+                  </p>
+                </div>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => void activeRideQuery.refetch()}
+                  disabled={activeRideQuery.isFetching}
+                  className="mt-5 h-10 w-full rounded-xl"
+                >
+                  {activeRideQuery.isFetching ? "Trying again…" : "Try again"}
+                </Button>
+              </Card>
             ) : activeRide ? (
-              <ActiveRideCard ride={activeRide} />
+              <div className="space-y-3">
+                <ActiveRideCard ride={activeRide} />
+
+                {activeRideQuery.isError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive"
+                  >
+                    Couldn&apos;t refresh your ride status.{" "}
+                    <button
+                      type="button"
+                      onClick={() => void activeRideQuery.refetch()}
+                      className="font-medium underline underline-offset-4"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+              </div>
             ) : (
               <Card className="overflow-visible rounded-2xl p-6">
                 <div className="mb-5">

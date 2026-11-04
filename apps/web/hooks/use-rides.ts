@@ -10,7 +10,9 @@ import type {
 import { useAuthStore } from "@/stores/auth-store"
 
 export const rideKeys = {
-  active: ["rides", "active"] as const,
+  all: ["rides"] as const,
+  active: (userId: string | null | undefined) =>
+    ["rides", "active", userId] as const,
   estimate: (pickup: Place | null, dropoff: Place | null) =>
     [
       "rides",
@@ -24,9 +26,10 @@ export const rideKeys = {
 
 export function useActiveRide() {
   const token = useAuthStore((state) => state.accessToken)
+  const userId = useAuthStore((state) => state.user?.id)
 
   return useQuery({
-    queryKey: rideKeys.active,
+    queryKey: rideKeys.active(userId),
     queryFn: () => {
       if (!token) {
         throw new Error("Not authenticated")
@@ -34,10 +37,15 @@ export function useActiveRide() {
 
       return ridesApi.active(token)
     },
-    enabled: Boolean(token),
-    retry: false,
-    refetchInterval: (query) =>
-      query.state.data?.ride ? 10_000 : false,
+    enabled: Boolean(token && userId),
+    retry: 2,
+    refetchInterval: (query) => {
+      if (query.state.data?.ride) {
+        return 10_000
+      }
+
+      return query.state.status === "error" ? 15_000 : false
+    },
   })
 }
 
@@ -71,6 +79,7 @@ export function useRideEstimate(
 
 export function useCreateRide() {
   const token = useAuthStore((state) => state.accessToken)
+  const userId = useAuthStore((state) => state.user?.id)
   const queryClient = useQueryClient()
 
   return useMutation({
@@ -82,8 +91,11 @@ export function useCreateRide() {
       return ridesApi.create(input, token)
     },
     onSuccess: (ride) => {
-      queryClient.setQueryData<ActiveRideResponse>(rideKeys.active, { ride })
-      void queryClient.invalidateQueries({ queryKey: rideKeys.active })
+      queryClient.setQueryData<ActiveRideResponse>(
+        rideKeys.active(userId),
+        { ride },
+      )
+      void queryClient.invalidateQueries({ queryKey: rideKeys.all })
     },
   })
 }

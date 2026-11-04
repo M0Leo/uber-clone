@@ -38,6 +38,7 @@ export function PlaceSearch({
   const [isOpen, setIsOpen] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [hasError, setHasError] = useState(false)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [activeIndex, setActiveIndex] = useState(-1)
 
   const listboxId = `${id}-results`
@@ -58,6 +59,7 @@ export function PlaceSearch({
     const timer = window.setTimeout(async () => {
       setIsLoading(true)
       setHasError(false)
+      setErrorMessage(null)
       setIsOpen(true)
 
       try {
@@ -69,13 +71,18 @@ export function PlaceSearch({
 
         setResults(places)
         setActiveIndex(-1)
-      } catch {
+      } catch (error) {
         if (controller.signal.aborted) {
           return
         }
 
         setResults([])
         setHasError(true)
+        setErrorMessage(
+          error instanceof Error && error.message
+            ? error.message
+            : "Couldn't search places. Try again.",
+        )
       } finally {
         if (!controller.signal.aborted) {
           setIsLoading(false)
@@ -97,6 +104,7 @@ export function PlaceSearch({
     setIsOpen(false)
     setIsLoading(false)
     setHasError(false)
+    setErrorMessage(null)
     setActiveIndex(-1)
 
     if (value && nextQuery !== value.address) {
@@ -110,6 +118,7 @@ export function PlaceSearch({
     setIsOpen(false)
     setIsLoading(false)
     setHasError(false)
+    setErrorMessage(null)
     setActiveIndex(-1)
     onValueChange(place)
   }
@@ -211,7 +220,7 @@ export function PlaceSearch({
             </div>
           ) : hasError ? (
             <p role="alert" className="px-3 py-2 text-sm text-destructive">
-              Couldn&apos;t search places. Try again.
+              {errorMessage ?? "Couldn't search places. Try again."}
             </p>
           ) : results.length === 0 ? (
             <p className="px-3 py-2 text-sm text-muted-foreground">

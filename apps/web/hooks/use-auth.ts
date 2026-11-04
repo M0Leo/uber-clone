@@ -1,18 +1,32 @@
 "use client"
 
 import { useEffect } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query"
 import { authApi } from "@/lib/auth-api"
+import { clearBookingDraft } from "@/lib/booking-draft"
 import { useAuthStore } from "@/stores/auth-store"
+import { rideKeys } from "./use-rides"
 
 export const authKeys = {
   session: ["auth", "session"] as const,
+}
+
+function clearRideState(queryClient: QueryClient): void {
+  void queryClient.cancelQueries({ queryKey: rideKeys.all })
+  queryClient.removeQueries({ queryKey: rideKeys.all })
+  clearBookingDraft()
 }
 
 export function useSessionBootstrap() {
   const status = useAuthStore((state) => state.status)
   const setSession = useAuthStore((state) => state.setSession)
   const clearSession = useAuthStore((state) => state.clearSession)
+  const queryClient = useQueryClient()
 
   const query = useQuery({
     queryKey: authKeys.session,
@@ -28,8 +42,9 @@ export function useSessionBootstrap() {
       setSession(query.data)
     } else if (query.isError) {
       clearSession()
+      clearRideState(queryClient)
     }
-  }, [query.data, query.isError, setSession, clearSession])
+  }, [query.data, query.isError, setSession, clearSession, queryClient])
 
   return query
 }
@@ -41,6 +56,7 @@ export function useLogin() {
   return useMutation({
     mutationFn: authApi.login,
     onSuccess: (session) => {
+      clearRideState(queryClient)
       setSession(session)
       queryClient.setQueryData(authKeys.session, session)
     },
@@ -54,6 +70,7 @@ export function useRegister() {
   return useMutation({
     mutationFn: authApi.register,
     onSuccess: (session) => {
+      clearRideState(queryClient)
       setSession(session)
       queryClient.setQueryData(authKeys.session, session)
     },
@@ -68,6 +85,7 @@ export function useLogout() {
     mutationFn: authApi.logout,
     onSettled: () => {
       clearSession()
+      clearRideState(queryClient)
       queryClient.removeQueries({ queryKey: authKeys.session })
     },
   })

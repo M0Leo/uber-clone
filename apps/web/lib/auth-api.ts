@@ -25,6 +25,7 @@ export const authApi = {
     return apiRequest<AuthResponse>("/auth/refresh", {
       method: "POST",
       body: {},
+      skipAuthRefresh: true,
     })
   },
 

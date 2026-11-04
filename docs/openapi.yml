@@ -882,9 +882,10 @@ paths:
       x-required-role: RIDER
       x-implementation-notes: |
         Idempotency-Key is not enforced yet. The client locks duplicate submits,
-        and a second active ride returns `409 RIDE_ALREADY_ACTIVE`. Expiry is
-        applied when the rider creates a ride or checks the active ride; there
-        is no background worker yet.
+        and a second active ride returns `409 RIDE_ALREADY_ACTIVE`. Concurrent
+        creates for the same rider are serialized, so the losing request also
+        receives `409`. Expiry is applied when the rider creates a ride or
+        checks the active ride; there is no background worker yet.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:

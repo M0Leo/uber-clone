@@ -81,13 +81,49 @@ export function RideMap({ pickup, dropoff }: RideMapProps) {
       "bottom-right",
     )
 
-    const handleLoad = () => setIsReady(true)
+    let loadTimeout: number | undefined
+
+    const clearLoadTimeout = () => {
+      if (loadTimeout !== undefined) {
+        window.clearTimeout(loadTimeout)
+        loadTimeout = undefined
+      }
+    }
+
+    const handleLoad = () => {
+      clearLoadTimeout()
+      setHasError(false)
+      setIsReady(true)
+    }
+
+    const handleStyleLoad = () => {
+      setHasError(false)
+    }
+
+    const handleError = () => {
+      // Tile errors after a successful style load are transient; a style or
+      // network failure before load leaves the map unusable, so surface it.
+      if (!map.isStyleLoaded()) {
+        setHasError(true)
+      }
+    }
+
+    loadTimeout = window.setTimeout(() => {
+      if (!map.loaded()) {
+        setHasError(true)
+      }
+    }, 12_000)
 
     map.once("load", handleLoad)
+    map.on("style.load", handleStyleLoad)
+    map.on("error", handleError)
     mapInstance.current = map
 
     return () => {
+      clearLoadTimeout()
       map.off("load", handleLoad)
+      map.off("style.load", handleStyleLoad)
+      map.off("error", handleError)
       map.remove()
       mapInstance.current = null
     }
@@ -168,7 +204,10 @@ export function RideMap({ pickup, dropoff }: RideMapProps) {
       />
 
       {hasError && (
-        <div className="absolute inset-0 grid place-items-center bg-background/90 p-6 text-center backdrop-blur-sm">
+        <div
+          role="alert"
+          className="absolute inset-0 grid place-items-center bg-background/90 p-6 text-center backdrop-blur-sm"
+        >
           <div>
             <p className="font-medium">Map unavailable</p>
             <p className="mt-1 max-w-xs text-sm text-muted-foreground">

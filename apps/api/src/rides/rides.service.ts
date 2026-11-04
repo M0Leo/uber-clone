@@ -17,6 +17,8 @@ import type { ActiveRideResponse, FareEstimate } from "./rides.types";
 
 const ACTIVE_RIDE_STATUSES = ["REQUESTED", "ACCEPTED", "IN_PROGRESS"] as const;
 
+type RideClient = Pick<Prisma.TransactionClient, "ride">;
+
 @Injectable()
 export class RidesService {
   constructor(
@@ -33,48 +35,54 @@ export class RidesService {
   }
 
   async createRide(userId: string, dto: CreateRideInput): Promise<Ride> {
-    await this.expireStaleRequests(userId);
-
-    const activeRide = await this.prisma.ride.findFirst({
-      where: {
-        riderId: userId,
-        status: { in: [...ACTIVE_RIDE_STATUSES] },
-      },
-      select: { id: true },
-    });
-
-    if (activeRide) {
-      throw new DomainException(
-        409,
-        "RIDE_ALREADY_ACTIVE",
-        "You already have an active ride",
-      );
-    }
-
     const estimate = calculateFare(
       dto.pickup,
       dto.dropoff,
       readPricingConfig(this.config),
     );
 
-    const ride = await this.prisma.ride.create({
-      data: {
-        riderId: userId,
-        status: "REQUESTED",
-        paymentMethod: dto.paymentMethod,
-        currency: estimate.currency,
-        pickupLatitude: dto.pickup.latitude,
-        pickupLongitude: dto.pickup.longitude,
-        pickupAddress: dto.pickup.address,
-        dropoffLatitude: dto.dropoff.latitude,
-        dropoffLongitude: dto.dropoff.longitude,
-        dropoffAddress: dto.dropoff.address,
-        estimatedDistance: estimate.estimatedDistance,
-        estimatedDuration: estimate.estimatedDuration,
-        estimatedFare: estimate.estimatedFare,
-        surgeMultiplier: estimate.surgeMultiplier,
-      },
-      include: driverRideInclude,
+    const ride = await this.prisma.$transaction(async (tx) => {
+      // Serialize create attempts for this rider across API instances so two
+      // concurrent requests cannot both pass the active-ride check.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))`;
+
+      await this.expireStaleRequests(tx, userId);
+
+      const activeRide = await tx.ride.findFirst({
+        where: {
+          riderId: userId,
+          status: { in: [...ACTIVE_RIDE_STATUSES] },
+        },
+        select: { id: true },
+      });
+
+      if (activeRide) {
+        throw new DomainException(
+          409,
+          "RIDE_ALREADY_ACTIVE",
+          "You already have an active ride",
+        );
+      }
+
+      return tx.ride.create({
+        data: {
+          riderId: userId,
+          status: "REQUESTED",
+          paymentMethod: dto.paymentMethod,
+          currency: estimate.currency,
+          pickupLatitude: dto.pickup.latitude,
+          pickupLongitude: dto.pickup.longitude,
+          pickupAddress: dto.pickup.address,
+          dropoffLatitude: dto.dropoff.latitude,
+          dropoffLongitude: dto.dropoff.longitude,
+          dropoffAddress: dto.dropoff.address,
+          estimatedDistance: estimate.estimatedDistance,
+          estimatedDuration: estimate.estimatedDuration,
+          estimatedFare: estimate.estimatedFare,
+          surgeMultiplier: estimate.surgeMultiplier,
+        },
+        include: driverRideInclude,
+      });
     });
 
     return mapRide(ride);
@@ -84,7 +92,7 @@ export class RidesService {
     let where: Prisma.RideWhereInput;
 
     if (user.role === "RIDER") {
-      await this.expireStaleRequests(user.id);
+      await this.expireStaleRequests(this.prisma, user.id);
       where = {
         riderId: user.id,
         status: { in: [...ACTIVE_RIDE_STATUSES] },
@@ -114,11 +122,14 @@ export class RidesService {
     return { ride: ride ? mapRide(ride) : null };
   }
 
-  private async expireStaleRequests(riderId?: string): Promise<void> {
+  private async expireStaleRequests(
+    client: RideClient,
+    riderId?: string,
+  ): Promise<void> {
     const ttlSeconds = this.readRequestTtlSeconds();
     const cutoff = new Date(Date.now() - ttlSeconds * 1000);
 
-    await this.prisma.ride.updateMany({
+    await client.ride.updateMany({
       where: {
         status: "REQUESTED",
         requestedAt: { lt: cutoff },

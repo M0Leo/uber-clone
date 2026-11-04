@@ -1351,7 +1351,10 @@ Create a ride request. Initial status is `REQUESTED`.
 **Rules**
 
 - A rider may have only one non-terminal ride (`REQUESTED`, `ACCEPTED`,
-  `IN_PROGRESS`); otherwise `409 RIDE_ALREADY_ACTIVE`.
+  `IN_PROGRESS`); otherwise `409 RIDE_ALREADY_ACTIVE`. Concurrent create
+  attempts for the same rider are serialized with a transaction-scoped
+  PostgreSQL advisory lock, so the losing request observes the active ride and
+  receives `409` instead of creating a duplicate.
 - The server recalculates distance, duration, fare, and surge. Client-supplied
   money values are ignored.
 - `Idempotency-Key` is deferred: the client locks duplicate submits, and a

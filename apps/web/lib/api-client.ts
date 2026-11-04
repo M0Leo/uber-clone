@@ -1,3 +1,6 @@
+import { useAuthStore } from "@/stores/auth-store"
+import type { AuthResponse } from "./auth-types"
+
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000"
 
@@ -23,6 +26,7 @@ interface RequestOptions {
   token?: string | null
   signal?: AbortSignal
   headers?: Record<string, string>
+  skipAuthRefresh?: boolean
 }
 
 interface ErrorPayload {
@@ -68,6 +72,35 @@ function fieldErrors(payload: unknown): Record<string, string> {
   }, {})
 }
 
+let refreshPromise: Promise<string | null> | null = null
+
+async function refreshAccessToken(): Promise<string | null> {
+  refreshPromise ??= apiRequest<AuthResponse>("/auth/refresh", {
+    method: "POST",
+    body: {},
+    skipAuthRefresh: true,
+  })
+    .then((session) => {
+      useAuthStore.getState().setSession(session)
+      return session.accessToken
+    })
+    .catch((error: unknown) => {
+      if (
+        error instanceof ApiError &&
+        (error.status === 401 || error.status === 403)
+      ) {
+        useAuthStore.getState().clearSession()
+      }
+
+      return null
+    })
+    .finally(() => {
+      refreshPromise = null
+    })
+
+  return refreshPromise
+}
+
 export async function apiRequest<T>(
   path: string,
   options: RequestOptions = {},
@@ -82,13 +115,32 @@ export async function apiRequest<T>(
     headers.Authorization = `Bearer ${options.token}`
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    method: options.method ?? "GET",
-    credentials: "include",
-    headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-    signal: options.signal,
-  })
+  const body =
+    options.body === undefined ? undefined : JSON.stringify(options.body)
+
+  const send = () =>
+    fetch(`${API_BASE_URL}${path}`, {
+      method: options.method ?? "GET",
+      credentials: "include",
+      headers,
+      body,
+      signal: options.signal,
+    })
+
+  let response = await send()
+
+  if (
+    response.status === 401 &&
+    options.token &&
+    !options.skipAuthRefresh
+  ) {
+    const nextToken = await refreshAccessToken()
+
+    if (nextToken) {
+      headers.Authorization = `Bearer ${nextToken}`
+      response = await send()
+    }
+  }
 
   const text = await response.text()
   let payload: unknown = null
