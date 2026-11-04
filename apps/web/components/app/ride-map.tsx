@@ -4,21 +4,43 @@ import { useEffect, useRef, useState } from "react"
 import { useTheme } from "next-themes"
 import {
   GeolocateControl,
+  LngLatBounds,
   Map,
+  Marker,
   NavigationControl,
   setWorkerUrl,
   type MapLibreMap,
 } from "maplibre-gl"
 import "maplibre-gl/dist/maplibre-gl.css"
 
+import type { Place } from "@/lib/ride-types"
+
 const LIGHT_STYLE = "https://tiles.openfreemap.org/styles/positron"
 const DARK_STYLE = "https://tiles.openfreemap.org/styles/dark"
 const DEFAULT_CENTER: [number, number] = [32.716, 26.155]
 const DEFAULT_ZOOM = 12
 
-export function RideMap() {
+interface RideMapProps {
+  pickup?: Place | null
+  dropoff?: Place | null
+}
+
+function createMarkerElement(className: string, label: string): HTMLDivElement {
+  const element = document.createElement("div")
+
+  element.className = className
+  element.setAttribute("role", "img")
+  element.setAttribute("aria-label", label)
+
+  return element
+}
+
+export function RideMap({ pickup, dropoff }: RideMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null)
   const mapInstance = useRef<MapLibreMap | null>(null)
+  const pickupMarker = useRef<Marker | null>(null)
+  const dropoffMarker = useRef<Marker | null>(null)
+  const [isReady, setIsReady] = useState(false)
   const [hasError, setHasError] = useState(false)
   const { resolvedTheme } = useTheme()
 
@@ -59,9 +81,13 @@ export function RideMap() {
       "bottom-right",
     )
 
+    const handleLoad = () => setIsReady(true)
+
+    map.once("load", handleLoad)
     mapInstance.current = map
 
     return () => {
+      map.off("load", handleLoad)
       map.remove()
       mapInstance.current = null
     }
@@ -73,6 +99,64 @@ export function RideMap() {
     currentStyle.current = styleUrl
     mapInstance.current?.setStyle(styleUrl)
   }, [styleUrl])
+
+  useEffect(() => {
+    if (!isReady) return
+
+    const map = mapInstance.current
+
+    if (!map) return
+
+    pickupMarker.current?.remove()
+    dropoffMarker.current?.remove()
+    pickupMarker.current = null
+    dropoffMarker.current = null
+
+    const coordinates: [number, number][] = []
+
+    if (pickup) {
+      const element = createMarkerElement(
+        "size-4 rounded-full border-2 border-background bg-signal shadow-md",
+        "Pickup",
+      )
+
+      pickupMarker.current = new Marker({ element })
+        .setLngLat([pickup.longitude, pickup.latitude])
+        .addTo(map)
+      coordinates.push([pickup.longitude, pickup.latitude])
+    }
+
+    if (dropoff) {
+      const element = createMarkerElement(
+        "size-4 rounded-full border-2 border-background bg-foreground shadow-md",
+        "Destination",
+      )
+
+      dropoffMarker.current = new Marker({ element })
+        .setLngLat([dropoff.longitude, dropoff.latitude])
+        .addTo(map)
+      coordinates.push([dropoff.longitude, dropoff.latitude])
+    }
+
+    const [first, second] = coordinates
+
+    if (first && second) {
+      map.fitBounds(new LngLatBounds(first, second), {
+        padding: 64,
+        maxZoom: 14,
+        duration: 600,
+      })
+    } else if (first) {
+      map.easeTo({ center: first, zoom: 14, duration: 600 })
+    }
+
+    return () => {
+      pickupMarker.current?.remove()
+      dropoffMarker.current?.remove()
+      pickupMarker.current = null
+      dropoffMarker.current = null
+    }
+  }, [dropoff, isReady, pickup])
 
   return (
     <div className="relative h-full min-h-125 w-full">
