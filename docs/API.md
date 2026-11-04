@@ -5,8 +5,9 @@ It has two parts:
 
 - **Implemented** — authentication, profile management, the driver workspace
   (profile, status, location, nearby requests, ride history, earnings, and
-  ratings), and vehicle registration/management, matching the code today.
-- **Planned** — the remaining target surface for rides, payments, and
+  ratings), vehicle registration/management, and rider fare estimates, ride
+  requests, and active-ride lookup, matching the code today.
+- **Planned** — the remaining ride lifecycle, payments, ratings, and
   administration. These endpoints are the implementation backlog.
 
 Each endpoint lists its role, request/response contract, state transitions, and
@@ -165,6 +166,9 @@ details:
 | `DELETE` | `/drivers/me/vehicle` | `DRIVER` | Remove own vehicle |
 | `GET` | `/drivers/:driverId` | Bearer | Public driver profile |
 | `GET` | `/drivers/:driverId/ratings` | Bearer | Public driver ratings |
+| `POST` | `/rides/estimate` | `RIDER` | Estimate fare, distance, and duration |
+| `POST` | `/rides` | `RIDER` | Request a ride |
+| `GET` | `/rides/active` | `RIDER`/`DRIVER` | Get the current active ride |
 
 > "Public" routes still accept and ignore an access token. "Bearer" routes
 > require `Authorization: Bearer <accessToken>`.
@@ -688,10 +692,10 @@ Relations: `driver Driver`.
 
 ## Target API contract
 
-This section defines the API surface. Driver and vehicle endpoints are
-implemented; the remaining **Planned** endpoints return `404` until
-implemented, and the implemented auth contract above does not change. The design follows the existing
-NestJS/Zod/Prisma structure and the models in
+This section defines the API surface. Authentication, driver, vehicle, and rider
+booking endpoints are implemented; the remaining **Planned** endpoints return
+`404` until implemented, and the implemented contracts above do not change. The
+design follows the existing NestJS/Zod/Prisma structure and the models in
 [`schema.prisma`](../apps/api/prisma/schema.prisma).
 
 ### API conventions
@@ -706,7 +710,7 @@ NestJS/Zod/Prisma structure and the models in
 | Pagination | Query `page` (default `1`) and `limit` (default `20`, max `100`). Responses use `{ data, meta }`. |
 | Sorting | `sort=field:asc\|desc` with a per-endpoint allowlist. Default is newest first. |
 | Date filters | `from` and `to` are inclusive ISO-8601 timestamps. |
-| Idempotency | `Idempotency-Key` header on `POST /rides` and `POST /rides/:rideId/payment-intent`. Replaying the same key returns the original result for 24 hours. |
+| Idempotency | Planned/deferred. The target contract uses an `Idempotency-Key` header on `POST /rides` and `POST /rides/:rideId/payment-intent`; it is not enforced yet. Replaying the same key will return the original result for 24 hours once implemented. |
 | Ownership | The `@Roles` guard checks the role only. Services must also verify that the caller owns the ride/payment/driver resource. |
 | Resource visibility | Return `404` rather than `403` when revealing existence would leak another user's data. |
 | Concurrency | Ride transitions use a single conditional update (`WHERE id = ? AND status = ?`) and return `409` if zero rows matched. |
@@ -925,14 +929,14 @@ type Rating = {
 | V4 | `DELETE` | `/drivers/me/vehicle` | `DRIVER` | Remove own vehicle |
 | D10 | `GET` | `/drivers/:driverId` | Bearer | Public driver profile |
 | D11 | `GET` | `/drivers/:driverId/ratings` | Bearer | Public driver ratings |
+| R1 | `POST` | `/rides/estimate` | `RIDER` | Fare/distance estimate |
+| R2 | `POST` | `/rides` | `RIDER` | Request a ride |
+| R3 | `GET` | `/rides/active` | `RIDER`/`DRIVER` | Current active ride, if any |
 
 #### Planned
 
 | ID | Method | Path | Role | Purpose |
 | --- | --- | --- | --- | --- |
-| R1 | `POST` | `/rides/estimate` | `RIDER` | Fare/distance estimate |
-| R2 | `POST` | `/rides` | `RIDER` | Request a ride |
-| R3 | `GET` | `/rides/active` | `RIDER`/`DRIVER` | Current active ride, if any |
 | R4 | `GET` | `/rides` | `RIDER`/`DRIVER` | Role-scoped ride history |
 | R5 | `GET` | `/rides/:rideId` | Participant | Ride details |
 | R6 | `POST` | `/rides/:rideId/accept` | `DRIVER` | Accept a ride |
@@ -967,7 +971,7 @@ type Rating = {
 | AD16 | `GET` | `/admin/stats/revenue` | `ADMIN` | Revenue time series |
 
 
-**35 planned endpoints** across rides, payments, and admin.
+**32 planned endpoints** across rides, payments, ratings, and admin.
 
 ---
 
@@ -1285,10 +1289,24 @@ Remove the vehicle. The driver is forced offline and unavailable.
 
 #### R1 — `POST /rides/estimate`
 
-**Role:** `RIDER` · **Status:** Planned
+**Role:** `RIDER` · **Status:** Implemented
 
 Stateless fare estimate. The server owns pricing; the client never supplies a
 fare that is trusted.
+
+**Pricing**
+
+Distance is the straight-line haversine distance between pickup and dropoff.
+Duration is `ceil(distanceKm / AVERAGE_SPEED_KMH * 60)`, with a minimum of one
+minute. The fare is:
+
+```text
+max(MINIMUM_FARE, BASE_FARE + distanceKm * PER_KM_RATE + durationMin * PER_MINUTE_RATE) * SURGE_MULTIPLIER
+```
+
+The defaults are `BASE_FARE=10.00`, `PER_KM_RATE=7.00`, `PER_MINUTE_RATE=1.00`,
+`MINIMUM_FARE=20.00`, `SURGE_MULTIPLIER=1.00`, and `AVERAGE_SPEED_KMH=24`.
+Currency is `EGP`. Estimates are advisory and R2 recalculates the fare.
 
 **Request body**
 
@@ -1302,8 +1320,8 @@ fare that is trusted.
 ```json
 {
   "estimatedDistance": "8.40",
-  "estimatedDuration": 22,
-  "estimatedFare": "96.00",
+  "estimatedDuration": 21,
+  "estimatedFare": "89.80",
   "surgeMultiplier": "1.00",
   "currency": "EGP"
 }
@@ -1316,7 +1334,7 @@ fare that is trusted.
 
 #### R2 — `POST /rides`
 
-**Role:** `RIDER` · **Status:** Planned
+**Role:** `RIDER` · **Status:** Implemented
 
 Create a ride request. Initial status is `REQUESTED`.
 
@@ -1336,20 +1354,24 @@ Create a ride request. Initial status is `REQUESTED`.
   `IN_PROGRESS`); otherwise `409 RIDE_ALREADY_ACTIVE`.
 - The server recalculates distance, duration, fare, and surge. Client-supplied
   money values are ignored.
-- Supports `Idempotency-Key`.
+- `Idempotency-Key` is deferred: the client locks duplicate submits, and a
+  second active ride returns `409 RIDE_ALREADY_ACTIVE`.
 - `requestedAt` is set; `driverId` is `null`.
-- Expiry: an untaken `REQUESTED` ride expires after
-  `RIDE_REQUEST_TTL_SECONDS` (default `300`) and becomes `CANCELLED` with
-  `cancellationReason: "NO_DRIVER_FOUND"`. See [Open decisions](#open-decisions).
+- Expiry is applied lazily when the rider creates a ride or checks the active
+  ride; there is no background worker yet. An untaken `REQUESTED` ride older
+  than `RIDE_REQUEST_TTL_SECONDS` (default `300`) becomes `CANCELLED` with
+  `cancellationReason: "NO_DRIVER_FOUND"`. See
+  [Open decisions](#open-decisions).
 
 ---
 
 #### R3 — `GET /rides/active`
 
-**Role:** `RIDER`/`DRIVER` · **Status:** Planned
+**Role:** `RIDER`/`DRIVER` · **Status:** Implemented
 
 Return the caller's current non-terminal ride, so a mobile app can resume after
-a restart.
+a restart. Rider lookup expires stale `REQUESTED` rides first, using the same
+lazy rule as R2. A driver without a driver profile gets `{ "ride": null }`.
 
 **Response — `200 OK`**
 
@@ -2063,12 +2085,12 @@ implementation. The current document makes the assumption noted in each row.
 | User / auth | `User` | 7 — `/auth/*` | — |
 | Driver | `Driver` | 11 — D1–D11 | — |
 | Vehicle | `Vehicle` | 4 — V1–V4 | — |
-| Ride | `Ride` | No | 12 — R1–R12 |
+| Ride | `Ride` | 3 — R1–R3 | 9 — R4–R12 |
 | Payment | `Payment` | No | 7 — P1–P7 |
 | Rating | `ratings` | D9, D11 | R11, R12 |
 | Admin | all | No | 16 — AD1–AD16 |
 
-**23 endpoints are implemented and 35 are planned.**
+**26 endpoints are implemented and 32 are planned.**
 
 Supporting pieces that already exist for future routes:
 
@@ -2108,27 +2130,33 @@ Loaded from `apps/api/.env` (see [`apps/api/.env.example`](../apps/api/.env.exam
 Prisma CLI configuration lives in `apps/api/prisma7.config.ts`; it reads
 `DATABASE_URL` via `dotenv/config`.
 
-Planned configuration for the target contract:
+Additional configuration for the target contract (the ride-pricing rows are
+live; the rest remain future settings):
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
 | `STRIPE_SECRET_KEY` | For card payments | — | Stripe server key |
 | `STRIPE_WEBHOOK_SECRET` | For card payments | — | Verifies `Stripe-Signature` on P7 |
 | `COMMISSION_RATE` | No | `0.20` | Platform share of each fare |
-| `BASE_FARE` | No | — | Pricing: fixed pickup fee |
-| `PER_KM_RATE` | No | — | Pricing: distance component |
-| `PER_MINUTE_RATE` | No | — | Pricing: time component |
-| `MINIMUM_FARE` | No | — | Pricing: floor |
+| `BASE_FARE` | No | `10.00` | Pricing: fixed pickup fee |
+| `PER_KM_RATE` | No | `7.00` | Pricing: distance component |
+| `PER_MINUTE_RATE` | No | `1.00` | Pricing: time component |
+| `MINIMUM_FARE` | No | `20.00` | Pricing: floor |
 | `SURGE_MULTIPLIER` | No | `1.00` | Default surge multiplier |
+| `AVERAGE_SPEED_KMH` | No | `24` | Pricing: duration estimate speed |
 | `RIDE_REQUEST_TTL_SECONDS` | No | `300` | Untaken request expiry |
 | `RIDE_SEARCH_RADIUS_KM` | No | `5` | Default nearby-driver search radius |
-| `IDEMPOTENCY_TTL_SECONDS` | No | `86400` | Idempotency-key retention |
+| `IDEMPOTENCY_TTL_SECONDS` | No | `86400` | Idempotency-key retention (not enforced yet) |
 | `RATE_LIMIT_*` | No | — | Per-route limits once rate limiting is added |
 
 ---
 
 ## Known caveats
 
+- **Ride estimates are straight-line.** R1 uses haversine distance and a fixed
+  average speed, not a routing engine. Duration and fare are advisory; R2
+  recalculates them. Request expiry is lazy (there is no background worker), and
+  `Idempotency-Key` is not enforced yet.
 - **Migrations contain drift.** Migration
   `20261025005940_init` added `MATCHING`, `DRIVER_ARRIVING`, `ARRIVED`, and
   `EXPIRED` to the PostgreSQL `RideStatus` enum, but the current

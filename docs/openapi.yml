@@ -6,9 +6,9 @@ info:
     Complete API contract for the Uber Clone NestJS API.
 
     - **Implemented:** authentication, profile management, the driver workspace
-      (D1-D11), and vehicle management (V1-V4).
-    - **Planned:** rides (R1-R12), payments (P1-P7), and administration
-      (AD1-AD16).
+      (D1-D11), vehicle management (V1-V4), and rider booking (R1-R3).
+    - **Planned:** the remaining ride lifecycle and ratings (R4-R12), payments
+      (P1-P7), and administration (AD1-AD16).
 
     Operations are marked with `x-implementation-status` and, where applicable,
     `x-endpoint-id` from `docs/API.md`. All protected operations use
@@ -843,7 +843,7 @@ paths:
         supplies a trusted fare. Estimates are advisory and R2 recalculates.
       operationId: estimateRide
       x-endpoint-id: R1
-      x-implementation-status: planned
+      x-implementation-status: implemented
       x-required-role: RIDER
       requestBody:
         required: true
@@ -875,11 +875,16 @@ paths:
       description: |
         Creates a ride request in `REQUESTED` status. A rider may have only one
         non-terminal ride. The server recalculates distance, duration, fare, and
-        surge. Supports `Idempotency-Key`.
+        surge. Stale requests expire lazily.
       operationId: createRide
       x-endpoint-id: R2
-      x-implementation-status: planned
+      x-implementation-status: implemented
       x-required-role: RIDER
+      x-implementation-notes: |
+        Idempotency-Key is not enforced yet. The client locks duplicate submits,
+        and a second active ride returns `409 RIDE_ALREADY_ACTIVE`. Expiry is
+        applied when the rider creates a ride or checks the active ride; there
+        is no background worker yet.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -952,10 +957,13 @@ paths:
       tags:
         - Rides
       summary: Get my active ride (R3)
-      description: Returns the caller's current non-terminal ride, or `null`.
+      description: |
+        Returns the caller's current non-terminal ride, or `null`. Rider lookup
+        expires stale `REQUESTED` rides first, using the same lazy rule as R2. A
+        driver without a driver profile gets `{ "ride": null }`.
       operationId: getActiveRide
       x-endpoint-id: R3
-      x-implementation-status: planned
+      x-implementation-status: implemented
       x-required-role: RIDER/DRIVER
       responses:
         '200':
@@ -2114,7 +2122,7 @@ components:
       name: Idempotency-Key
       in: header
       required: false
-      description: Replays the original result for 24 hours when the same key is reused.
+      description: Not enforced yet. The target contract replays the original result for 24 hours when the same key is reused.
       schema:
         type: string
         minLength: 1
@@ -2863,11 +2871,11 @@ components:
         estimatedDuration:
           type: integer
           minimum: 0
-          example: 22
+          example: 21
         estimatedFare:
           type: string
           pattern: '^\d+\.\d{2}$'
-          example: '96.00'
+          example: '89.80'
         surgeMultiplier:
           type: string
           pattern: '^\d+\.\d{2}$'
