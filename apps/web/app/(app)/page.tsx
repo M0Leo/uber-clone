@@ -1,17 +1,39 @@
 "use client"
 
+import { useState, type FormEvent } from "react"
+import { useRouter } from "next/navigation"
 import { ArrowRight, Clock, MapPin, Navigation } from "lucide-react"
 
+import { ActiveRideCard } from "@/components/app/active-ride-card"
 import { AppHeader } from "@/components/app/app-header"
+import { PlaceSearch } from "@/components/app/place-search"
 import { RideMap } from "@/components/app/ride-map"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
+import { useActiveRide } from "@/hooks/use-rides"
+import { writeBookingDraft } from "@/lib/booking-draft"
+import type { Place } from "@/lib/ride-types"
 import { useAuthStore } from "@/stores/auth-store"
 
 export default function HomePage() {
   const user = useAuthStore((state) => state.user)
+  const router = useRouter()
+  const [pickup, setPickup] = useState<Place | null>(null)
+  const [dropoff, setDropoff] = useState<Place | null>(null)
+  const activeRideQuery = useActiveRide()
+  const activeRide = activeRideQuery.data?.ride ?? null
+  const canChooseRide = pickup !== null && dropoff !== null
+
+  function handleChooseRide(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault()
+
+    if (!pickup || !dropoff) {
+      return
+    }
+
+    writeBookingDraft({ pickup, dropoff })
+    router.push("/rides/new")
+  }
 
   if (!user) {
     return null
@@ -32,74 +54,83 @@ export default function HomePage() {
         </div>
 
         <div className="grid gap-5 lg:grid-cols-[380px_minmax(0,1fr)] lg:grid-rows-[auto_auto]">
-          <Card className="order-1 rounded-2xl p-6 lg:col-start-1 lg:row-start-1">
-            <div className="mb-5">
-              <h2 className="text-lg font-semibold tracking-[-0.02em]">
-                Book a ride
-              </h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Enter your pickup and destination.
-              </p>
-            </div>
-
-            <form action="/rides/new" method="get" className="space-y-3">
-              <div>
-                <Label htmlFor="pickup" className="sr-only">
-                  Pickup location
-                </Label>
-                <div className="relative">
-                  <MapPin
-                    aria-hidden
-                    className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-                  />
-                  <Input
-                    id="pickup"
-                    name="pickup"
-                    placeholder="Pickup location"
-                    autoComplete="off"
-                    className="pl-9"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <Label htmlFor="destination" className="sr-only">
-                  Destination
-                </Label>
-                <div className="relative">
-                  <Navigation
-                    aria-hidden
-                    className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-                  />
-                  <Input
-                    id="destination"
-                    name="destination"
-                    placeholder="Where to?"
-                    autoComplete="off"
-                    enterKeyHint="go"
-                    className="pl-9"
-                  />
-                </div>
-              </div>
-
-              <Button
-                type="submit"
-                className="group h-11 w-full rounded-xl bg-signal text-[15px] font-semibold text-signal-foreground shadow-[0_1px_0_rgba(0,0,0,0.08)] hover:bg-signal/90 focus-visible:ring-signal/40"
+          <div className="order-1 lg:col-start-1 lg:row-start-1">
+            {activeRideQuery.isLoading ? (
+              <Card
+                role="status"
+                className="animate-pulse rounded-2xl p-6"
               >
-                Choose ride
-                <ArrowRight
-                  aria-hidden
-                  className="size-4 transition-transform group-hover:translate-x-0.5"
-                />
-              </Button>
-            </form>
-          </Card>
+                <span className="sr-only">Loading active ride</span>
+                <div aria-hidden className="space-y-3">
+                  <div className="h-3 w-24 rounded-full bg-muted" />
+                  <div className="h-5 w-40 rounded-full bg-muted" />
+                  <div className="h-4 w-56 rounded-full bg-muted" />
+                  <div className="mt-6 h-11 rounded-xl bg-muted" />
+                  <div className="h-11 rounded-xl bg-muted" />
+                  <div className="mt-6 h-11 rounded-xl bg-muted" />
+                </div>
+              </Card>
+            ) : activeRide ? (
+              <ActiveRideCard ride={activeRide} />
+            ) : (
+              <Card className="overflow-visible rounded-2xl p-6">
+                <div className="mb-5">
+                  <h2 className="text-lg font-semibold tracking-[-0.02em]">
+                    Book a ride
+                  </h2>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    Enter your pickup and destination.
+                  </p>
+                </div>
+
+                <form onSubmit={handleChooseRide} className="space-y-3">
+                  <PlaceSearch
+                    id="home-pickup"
+                    label="Pickup location"
+                    placeholder="Pickup location"
+                    icon={MapPin}
+                    value={pickup}
+                    onValueChange={setPickup}
+                  />
+
+                  <div
+                    aria-hidden
+                    className="ml-4 h-5 border-l border-dashed border-border"
+                  />
+
+                  <PlaceSearch
+                    id="home-destination"
+                    label="Destination"
+                    placeholder="Where to?"
+                    icon={Navigation}
+                    value={dropoff}
+                    onValueChange={setDropoff}
+                  />
+
+                  <Button
+                    type="submit"
+                    disabled={!canChooseRide}
+                    className="group h-11 w-full rounded-xl bg-signal text-[15px] font-semibold text-signal-foreground shadow-[0_1px_0_rgba(0,0,0,0.08)] hover:bg-signal/90 focus-visible:ring-signal/40"
+                  >
+                    Choose ride
+                    <ArrowRight
+                      aria-hidden="true"
+                      className="size-4 transition-transform group-hover:translate-x-0.5"
+                    />
+                  </Button>
+                </form>
+              </Card>
+            )}
+          </div>
 
           <section
             aria-label="Map"
             className="order-2 relative min-h-125 overflow-hidden rounded-2xl border bg-muted/30 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:min-h-155"
           >
-            <RideMap />
+            <RideMap
+              pickup={activeRide?.pickup ?? pickup}
+              dropoff={activeRide?.dropoff ?? dropoff}
+            />
           </section>
 
           <Card className="order-3 flex h-full flex-col rounded-2xl p-6 lg:col-start-1 lg:row-start-2">
@@ -107,7 +138,7 @@ export default function HomePage() {
 
             <div className="flex flex-1 flex-col items-center justify-center py-8 text-center">
               <div className="mb-3 grid size-10 place-items-center rounded-full bg-muted text-muted-foreground">
-                <Clock aria-hidden className="size-4" />
+                <Clock aria-hidden="true" className="size-4" />
               </div>
               <p className="text-sm font-medium">No rides yet</p>
               <p className="mt-1 max-w-56 text-sm text-muted-foreground">
