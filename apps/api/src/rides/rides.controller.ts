@@ -30,7 +30,7 @@ export class RidesController {
   @Roles("RIDER")
   estimate(
     @Body(new ZodValidationPipe(estimateRideSchema)) dto: EstimateRideInput,
-  ): FareEstimate {
+  ): Promise<FareEstimate> {
     return this.ridesService.estimate(dto);
   }
 

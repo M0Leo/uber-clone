@@ -14,6 +14,7 @@ import type {
 } from "./dto/ride.schemas";
 import { calculateFare, readPricingConfig } from "./pricing";
 import type { ActiveRideResponse, FareEstimate } from "./rides.types";
+import { RoutingService } from "./routing.service";
 
 const ACTIVE_RIDE_STATUSES = ["REQUESTED", "ACCEPTED", "IN_PROGRESS"] as const;
 
@@ -24,21 +25,27 @@ export class RidesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    private readonly routing: RoutingService,
   ) {}
 
-  estimate(dto: EstimateRideInput): FareEstimate {
+  async estimate(dto: EstimateRideInput): Promise<FareEstimate> {
+    const route = await this.routing.route(dto.pickup, dto.dropoff);
+
     return calculateFare(
       dto.pickup,
       dto.dropoff,
       readPricingConfig(this.config),
+      route,
     );
   }
 
   async createRide(userId: string, dto: CreateRideInput): Promise<Ride> {
+    const route = await this.routing.route(dto.pickup, dto.dropoff);
     const estimate = calculateFare(
       dto.pickup,
       dto.dropoff,
       readPricingConfig(this.config),
+      route,
     );
 
     const ride = await this.prisma.$transaction(async (tx) => {
@@ -78,7 +85,10 @@ export class RidesService {
           dropoffAddress: dto.dropoff.address,
           estimatedDistance: estimate.estimatedDistance,
           estimatedDuration: estimate.estimatedDuration,
-          estimatedFare: estimate.estimatedFare,
+          estimatedFare:
+            dto.fare !== undefined
+              ? dto.fare.toFixed(2)
+              : estimate.estimatedFare,
           surgeMultiplier: estimate.surgeMultiplier,
         },
         include: driverRideInclude,

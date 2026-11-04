@@ -21,6 +21,7 @@ interface PlaceSearchProps {
   icon: LucideIcon
   value: Place | null
   onValueChange: (place: Place | null) => void
+  onFocus?: () => void
   disabled?: boolean
 }
 
@@ -31,6 +32,7 @@ export function PlaceSearch({
   icon: Icon,
   value,
   onValueChange,
+  onFocus,
   disabled = false,
 }: PlaceSearchProps) {
   const [draft, setDraft] = useState<string | null>(null)
@@ -42,7 +44,7 @@ export function PlaceSearch({
   const [activeIndex, setActiveIndex] = useState(-1)
 
   const listboxId = `${id}-results`
-  const query = draft ?? value?.address ?? ""
+  const query = value?.address ?? draft ?? ""
   const canSearch =
     !disabled &&
     query.trim().length >= 3 &&
@@ -192,6 +194,8 @@ export function PlaceSearch({
         onChange={handleChange}
         onKeyDown={handleKeyDown}
         onFocus={() => {
+          onFocus?.()
+
           if (results.length > 0 && canSearch) {
             setIsOpen(true)
           }

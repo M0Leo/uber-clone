@@ -9,20 +9,37 @@ import {
   Marker,
   NavigationControl,
   setWorkerUrl,
+  type GeoJSONSource,
   type MapLibreMap,
+  type MapMouseEvent,
 } from "maplibre-gl"
 import "maplibre-gl/dist/maplibre-gl.css"
 
-import type { Place } from "@/lib/ride-types"
+import type { MapCoordinates, MapTarget } from "@/lib/map-types"
+import type { Place, RouteGeometry } from "@/lib/ride-types"
+import { cn } from "@/lib/utils"
 
 const LIGHT_STYLE = "https://tiles.openfreemap.org/styles/positron"
 const DARK_STYLE = "https://tiles.openfreemap.org/styles/dark"
 const DEFAULT_CENTER: [number, number] = [32.716, 26.155]
 const DEFAULT_ZOOM = 12
+const ROUTE_SOURCE_ID = "ride-route"
+const ROUTE_CASING_LAYER_ID = "ride-route-casing"
+const ROUTE_LAYER_ID = "ride-route-line"
+
+const EMPTY_ROUTE = {
+  type: "FeatureCollection" as const,
+  features: [],
+}
 
 interface RideMapProps {
   pickup?: Place | null
   dropoff?: Place | null
+  route?: RouteGeometry | null
+  activeTarget?: MapTarget
+  onActiveTargetChange?: (target: MapTarget) => void
+  onMapClick?: (coordinates: MapCoordinates) => void
+  isResolving?: boolean
 }
 
 function createMarkerElement(className: string, label: string): HTMLDivElement {
@@ -35,17 +52,78 @@ function createMarkerElement(className: string, label: string): HTMLDivElement {
   return element
 }
 
-export function RideMap({ pickup, dropoff }: RideMapProps) {
+function fitMapToCoordinates(
+  map: MapLibreMap,
+  coordinates: [number, number][],
+): void {
+  const first = coordinates[0]
+
+  if (!first) {
+    return
+  }
+
+  if (coordinates.length === 1) {
+    map.easeTo({ center: first, zoom: 14, duration: 600 })
+    return
+  }
+
+  const bounds = new LngLatBounds()
+
+  for (const coordinate of coordinates) {
+    bounds.extend(coordinate)
+  }
+
+  map.fitBounds(bounds, {
+    padding: 64,
+    maxZoom: 14,
+    duration: 600,
+  })
+}
+
+export function RideMap({
+  pickup = null,
+  dropoff = null,
+  route = null,
+  activeTarget = "pickup",
+  onActiveTargetChange,
+  onMapClick,
+  isResolving = false,
+}: RideMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null)
   const mapInstance = useRef<MapLibreMap | null>(null)
   const pickupMarker = useRef<Marker | null>(null)
   const dropoffMarker = useRef<Marker | null>(null)
+  const onMapClickRef = useRef(onMapClick)
+  const latestPlaces = useRef({ pickup, dropoff })
+  const latestRoute = useRef(route)
   const [isReady, setIsReady] = useState(false)
   const [hasError, setHasError] = useState(false)
+  const [styleVersion, setStyleVersion] = useState(0)
   const { resolvedTheme } = useTheme()
 
   const styleUrl = resolvedTheme === "dark" ? DARK_STYLE : LIGHT_STYLE
   const currentStyle = useRef(styleUrl)
+  const pickupKey = pickup ? `${pickup.latitude},${pickup.longitude}` : ""
+  const dropoffKey = dropoff
+    ? `${dropoff.latitude},${dropoff.longitude}`
+    : ""
+  const firstRoutePoint = route?.coordinates[0]
+  const lastRoutePoint = route?.coordinates[route.coordinates.length - 1]
+  const routeKey = route
+    ? `${route.coordinates.length}:${firstRoutePoint?.join(",") ?? ""}:${lastRoutePoint?.join(",") ?? ""}`
+    : ""
+
+  useEffect(() => {
+    onMapClickRef.current = onMapClick
+  }, [onMapClick])
+
+  useEffect(() => {
+    latestPlaces.current = { pickup, dropoff }
+  }, [dropoff, pickup])
+
+  useEffect(() => {
+    latestRoute.current = route
+  }, [route])
 
   useEffect(() => {
     if (!mapContainer.current || mapInstance.current) return
@@ -98,6 +176,7 @@ export function RideMap({ pickup, dropoff }: RideMapProps) {
 
     const handleStyleLoad = () => {
       setHasError(false)
+      setStyleVersion((version) => version + 1)
     }
 
     const handleError = () => {
@@ -106,6 +185,13 @@ export function RideMap({ pickup, dropoff }: RideMapProps) {
       if (!map.isStyleLoaded()) {
         setHasError(true)
       }
+    }
+
+    const handleClick = (event: MapMouseEvent) => {
+      onMapClickRef.current?.({
+        latitude: event.lngLat.lat,
+        longitude: event.lngLat.lng,
+      })
     }
 
     loadTimeout = window.setTimeout(() => {
@@ -117,6 +203,7 @@ export function RideMap({ pickup, dropoff }: RideMapProps) {
     map.once("load", handleLoad)
     map.on("style.load", handleStyleLoad)
     map.on("error", handleError)
+    map.on("click", handleClick)
     mapInstance.current = map
 
     return () => {
@@ -124,6 +211,7 @@ export function RideMap({ pickup, dropoff }: RideMapProps) {
       map.off("load", handleLoad)
       map.off("style.load", handleStyleLoad)
       map.off("error", handleError)
+      map.off("click", handleClick)
       map.remove()
       mapInstance.current = null
     }
@@ -143,47 +231,104 @@ export function RideMap({ pickup, dropoff }: RideMapProps) {
 
     if (!map) return
 
+    map.getCanvas().style.cursor = onMapClick ? "crosshair" : ""
+  }, [isReady, onMapClick])
+
+  useEffect(() => {
+    if (!isReady) return
+
+    const map = mapInstance.current
+
+    if (!map || !map.isStyleLoaded()) return
+
+    const dark = resolvedTheme === "dark"
+    const routeData = route
+      ? {
+          type: "Feature" as const,
+          properties: {},
+          geometry: route,
+        }
+      : EMPTY_ROUTE
+    const existing = map.getSource(ROUTE_SOURCE_ID) as
+      | GeoJSONSource
+      | undefined
+
+    if (existing) {
+      existing.setData(routeData)
+      return
+    }
+
+    map.addSource(ROUTE_SOURCE_ID, {
+      type: "geojson",
+      data: routeData,
+    })
+
+    map.addLayer({
+      id: ROUTE_CASING_LAYER_ID,
+      type: "line",
+      source: ROUTE_SOURCE_ID,
+      layout: {
+        "line-cap": "round",
+        "line-join": "round",
+      },
+      paint: {
+        "line-color": dark ? "#0b0b0b" : "#ffffff",
+        "line-width": ["interpolate", ["linear"], ["zoom"], 8, 6, 14, 9],
+        "line-opacity": 0.9,
+      },
+    })
+
+    map.addLayer({
+      id: ROUTE_LAYER_ID,
+      type: "line",
+      source: ROUTE_SOURCE_ID,
+      layout: {
+        "line-cap": "round",
+        "line-join": "round",
+      },
+      paint: {
+        "line-color": dark ? "#d9ff4a" : "#111827",
+        "line-width": ["interpolate", ["linear"], ["zoom"], 8, 3, 14, 4.5],
+        "line-opacity": 0.95,
+      },
+    })
+  }, [isReady, resolvedTheme, route, styleVersion])
+
+  useEffect(() => {
+    if (!isReady) return
+
+    const map = mapInstance.current
+
+    if (!map) return
+
+    const currentPickup = latestPlaces.current.pickup
+    const currentDropoff = latestPlaces.current.dropoff
+
     pickupMarker.current?.remove()
     dropoffMarker.current?.remove()
     pickupMarker.current = null
     dropoffMarker.current = null
 
-    const coordinates: [number, number][] = []
-
-    if (pickup) {
+    if (currentPickup) {
       const element = createMarkerElement(
         "size-4 rounded-full border-2 border-background bg-signal shadow-md",
         "Pickup",
       )
 
       pickupMarker.current = new Marker({ element })
-        .setLngLat([pickup.longitude, pickup.latitude])
+        .setLngLat([currentPickup.longitude, currentPickup.latitude])
         .addTo(map)
-      coordinates.push([pickup.longitude, pickup.latitude])
     }
 
-    if (dropoff) {
+    if (currentDropoff) {
       const element = createMarkerElement(
         "size-4 rounded-full border-2 border-background bg-foreground shadow-md",
         "Destination",
       )
 
       dropoffMarker.current = new Marker({ element })
-        .setLngLat([dropoff.longitude, dropoff.latitude])
+        .setLngLat([currentDropoff.longitude, currentDropoff.latitude])
         .addTo(map)
-      coordinates.push([dropoff.longitude, dropoff.latitude])
-    }
-
-    const [first, second] = coordinates
-
-    if (first && second) {
-      map.fitBounds(new LngLatBounds(first, second), {
-        padding: 64,
-        maxZoom: 14,
-        duration: 600,
-      })
-    } else if (first) {
-      map.easeTo({ center: first, zoom: 14, duration: 600 })
     }
 
     return () => {
@@ -192,7 +337,28 @@ export function RideMap({ pickup, dropoff }: RideMapProps) {
       pickupMarker.current = null
       dropoffMarker.current = null
     }
-  }, [dropoff, isReady, pickup])
+  }, [dropoffKey, isReady, pickupKey])
+
+  useEffect(() => {
+    if (!isReady) return
+
+    const map = mapInstance.current
+
+    if (!map) return
+
+    const currentPickup = latestPlaces.current.pickup
+    const currentDropoff = latestPlaces.current.dropoff
+    const routeCoordinates = latestRoute.current?.coordinates
+    const endpointCoordinates = [currentPickup, currentDropoff]
+      .filter((place): place is Place => place !== null)
+      .map((place): [number, number] => [place.longitude, place.latitude])
+    const coordinates =
+      routeCoordinates && routeCoordinates.length >= 2
+        ? routeCoordinates
+        : endpointCoordinates
+
+    fitMapToCoordinates(map, coordinates)
+  }, [dropoffKey, isReady, pickupKey, routeKey])
 
   return (
     <div className="relative h-full min-h-125 w-full">
@@ -202,6 +368,43 @@ export function RideMap({ pickup, dropoff }: RideMapProps) {
         aria-label="Interactive map"
         className="h-full min-h-125 w-full"
       />
+
+      {onMapClick && !hasError && (
+        <div className="absolute top-3 left-3 z-10 max-w-[calc(100%-4.5rem)] rounded-xl border border-border bg-background/90 p-1.5 shadow-lg backdrop-blur-md">
+          <div
+            role="group"
+            aria-label="Choose the location to set on the map"
+            className="flex items-center gap-0.5"
+          >
+            {(["pickup", "dropoff"] as const).map((target) => (
+              <button
+                key={target}
+                type="button"
+                aria-pressed={activeTarget === target}
+                onClick={() => onActiveTargetChange?.(target)}
+                className={cn(
+                  "rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
+                  activeTarget === target
+                    ? "bg-foreground text-background shadow-sm"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                )}
+              >
+                {target === "pickup" ? "Pickup" : "Destination"}
+              </button>
+            ))}
+          </div>
+          <p
+            aria-live="polite"
+            className="px-2 pt-1 text-[11px] leading-4 text-muted-foreground"
+          >
+            {isResolving
+              ? "Finding address…"
+              : `Tap the map to set ${
+                  activeTarget === "pickup" ? "pickup" : "destination"
+                }`}
+          </p>
+        </div>
+      )}
 
       {hasError && (
         <div

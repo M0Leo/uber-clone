@@ -22,6 +22,11 @@ export interface Place {
   address: string
 }
 
+export interface RouteGeometry {
+  type: "LineString"
+  coordinates: [number, number][]
+}
+
 export interface RideDriver {
   id: string
   fullName: string
@@ -90,6 +95,7 @@ export interface FareEstimate {
   estimatedFare: string
   surgeMultiplier: string
   currency: string
+  route: RouteGeometry | null
 }
 
 export interface EstimateRideInput {
@@ -99,6 +105,7 @@ export interface EstimateRideInput {
 
 export interface CreateRideInput extends EstimateRideInput {
   paymentMethod: PaymentMethod
+  fare?: number
 }
 
 export interface ActiveRideResponse {

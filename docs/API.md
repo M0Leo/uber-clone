@@ -1291,14 +1291,16 @@ Remove the vehicle. The driver is forced offline and unavailable.
 
 **Role:** `RIDER` · **Status:** Implemented
 
-Stateless fare estimate. The server owns pricing; the client never supplies a
-fare that is trusted.
+Stateless fare estimate. Distance, duration, and route geometry come from the
+OpenStreetMap-based routing provider (OSRM). The server owns the suggested
+pricing; R2 accepts an optional rider-supplied fare.
 
 **Pricing**
 
-Distance is the straight-line haversine distance between pickup and dropoff.
-Duration is `ceil(distanceKm / AVERAGE_SPEED_KMH * 60)`, with a minimum of one
-minute. The fare is:
+Distance and duration come from OSRM's driving route. If routing is unavailable,
+the server falls back to the straight-line haversine distance and a duration of
+`ceil(distanceKm / AVERAGE_SPEED_KMH * 60)`, with a minimum of one minute. The
+fare is:
 
 ```text
 max(MINIMUM_FARE, BASE_FARE + distanceKm * PER_KM_RATE + durationMin * PER_MINUTE_RATE) * SURGE_MULTIPLIER
@@ -1306,7 +1308,9 @@ max(MINIMUM_FARE, BASE_FARE + distanceKm * PER_KM_RATE + durationMin * PER_MINUT
 
 The defaults are `BASE_FARE=10.00`, `PER_KM_RATE=7.00`, `PER_MINUTE_RATE=1.00`,
 `MINIMUM_FARE=20.00`, `SURGE_MULTIPLIER=1.00`, and `AVERAGE_SPEED_KMH=24`.
-Currency is `EGP`. Estimates are advisory and R2 recalculates the fare.
+`AVERAGE_SPEED_KMH` is only used by the straight-line fallback. Currency is
+`EGP`. The estimate is advisory; R2 accepts an optional whole-EGP rider fare and
+falls back to its own estimate when no fare is supplied.
 
 **Request body**
 
@@ -1323,12 +1327,22 @@ Currency is `EGP`. Estimates are advisory and R2 recalculates the fare.
   "estimatedDuration": 21,
   "estimatedFare": "89.80",
   "surgeMultiplier": "1.00",
-  "currency": "EGP"
+  "currency": "EGP",
+  "route": {
+    "type": "LineString",
+    "coordinates": [
+      [31.235308, 30.044323],
+      [31.23532, 30.044279]
+    ]
+  }
 }
 ```
 
 `estimatedDistance` is kilometres, `estimatedDuration` is minutes, and
-`estimatedFare` is a decimal string. Estimates are advisory; R2 recalculates.
+`estimatedFare` is a decimal string. `route` is a GeoJSON `LineString` in
+`[longitude, latitude]` order, or `null` when routing is unavailable. Estimates
+are advisory; R2 recalculates distance and duration and accepts the rider's
+optional fare.
 
 ---
 
@@ -1345,6 +1359,7 @@ Create a ride request. Initial status is `REQUESTED`.
 | `pickup` | `Place` | Yes | |
 | `dropoff` | `Place` | Yes | Must differ from pickup |
 | `paymentMethod` | `"CASH" \| "STRIPE"` | Yes | Stored on the ride; requires `Ride.paymentMethod` |
+| `fare` | integer | No | Whole EGP from `1` to `1,000,000`; stored as the ride's `estimatedFare` |
 
 **Response — `201 Created`** — `Ride`.
 
@@ -1355,8 +1370,11 @@ Create a ride request. Initial status is `REQUESTED`.
   attempts for the same rider are serialized with a transaction-scoped
   PostgreSQL advisory lock, so the losing request observes the active ride and
   receives `409` instead of creating a duplicate.
-- The server recalculates distance, duration, fare, and surge. Client-supplied
-  money values are ignored.
+- The server recalculates distance, duration, and surge using the routing
+  service. When `fare` is supplied, it is validated as a whole EGP amount and
+  stored as the ride's `estimatedFare`; otherwise the server-computed estimate is
+  stored. A rider-supplied fare is accepted as-is within `1..1,000,000`; the
+  suggested estimate is not a floor.
 - `Idempotency-Key` is deferred: the client locks duplicate submits, and a
   second active ride returns `409 RIDE_ALREADY_ACTIVE`.
 - `requestedAt` is set; `driverId` is `null`.
@@ -2065,7 +2083,7 @@ implementation. The current document makes the assumption noted in each row.
 | Topic | Assumption in this contract | Decision needed |
 | --- | --- | --- |
 | Versioning | Unprefixed paths; `/v1` can be added globally later | Adopt `/v1` before external clients? |
-| Fare calculation | Server-side, formula/config-driven; client never sends fares | Base fare, per-km/per-minute rates, minimum fare, surge rules |
+| Fare calculation | Suggested fare is server-side and formula/config-driven; R2 accepts a whole-EGP rider fare from `1` to `1,000,000` | Base fare, per-km/per-minute rates, minimum fare, surge rules, and whether rider offers should be bounded around the estimate |
 | Commission | Configurable percentage; `driverEarnings = amount − commission` | Exact rate and rounding |
 | Payment capture | Payment created on completion; cash acknowledged by driver; Stripe via intent + webhook | Charge before or after the ride? Pre-authorization? |
 | Cancellation | Riders can cancel before start; drivers release for re-dispatch; admins force-cancel | Fees, grace periods, driver penalties |
@@ -2133,8 +2151,8 @@ Loaded from `apps/api/.env` (see [`apps/api/.env.example`](../apps/api/.env.exam
 Prisma CLI configuration lives in `apps/api/prisma7.config.ts`; it reads
 `DATABASE_URL` via `dotenv/config`.
 
-Additional configuration for the target contract (the ride-pricing rows are
-live; the rest remain future settings):
+Additional configuration for the target contract (the ride-pricing and routing
+rows are live; the rest remain future settings):
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
@@ -2146,20 +2164,28 @@ live; the rest remain future settings):
 | `PER_MINUTE_RATE` | No | `1.00` | Pricing: time component |
 | `MINIMUM_FARE` | No | `20.00` | Pricing: floor |
 | `SURGE_MULTIPLIER` | No | `1.00` | Default surge multiplier |
-| `AVERAGE_SPEED_KMH` | No | `24` | Pricing: duration estimate speed |
+| `AVERAGE_SPEED_KMH` | No | `24` | Pricing: fallback duration estimate speed |
 | `RIDE_REQUEST_TTL_SECONDS` | No | `300` | Untaken request expiry |
+| `ROUTING_BASE_URL` | No | `https://router.project-osrm.org` | OSRM-compatible routing base URL |
+| `ROUTING_TIMEOUT_MS` | No | `4000` | Routing request timeout |
+| `ROUTING_MIN_INTERVAL_MS` | No | `1000` | Minimum spacing between upstream routing requests |
+| `ROUTING_USER_AGENT` | No | `relay-uber-clone/1.0 (contact: support@relay.example)` | User-Agent sent to the routing provider |
 | `RIDE_SEARCH_RADIUS_KM` | No | `5` | Default nearby-driver search radius |
 | `IDEMPOTENCY_TTL_SECONDS` | No | `86400` | Idempotency-key retention (not enforced yet) |
 | `RATE_LIMIT_*` | No | — | Per-route limits once rate limiting is added |
+
+The default `ROUTING_BASE_URL` is the public OSRM demo service. Set a
+self-hosted or commercial OSRM endpoint for production use.
 
 ---
 
 ## Known caveats
 
-- **Ride estimates are straight-line.** R1 uses haversine distance and a fixed
-  average speed, not a routing engine. Duration and fare are advisory; R2
-  recalculates them. Request expiry is lazy (there is no background worker), and
-  `Idempotency-Key` is not enforced yet.
+- **Ride estimates use routing with a straight-line fallback.** R1 calls an
+  OSRM-compatible provider for distance, duration, and route geometry. If the
+  provider is unavailable, it falls back to haversine distance and
+  `AVERAGE_SPEED_KMH`, and returns `route: null`. Request expiry is lazy (there
+  is no background worker), and `Idempotency-Key` is not enforced yet.
 - **Migrations contain drift.** Migration
   `20261025005940_init` added `MATCHING`, `DRIVER_ARRIVING`, `ARRIVED`, and
   `EXPIRED` to the PostgreSQL `RideStatus` enum, but the current

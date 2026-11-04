@@ -32,6 +32,7 @@ export const createRideSchema = z
   .object({
     ...rideRouteShape,
     paymentMethod: z.enum(["CASH", "STRIPE"]),
+    fare: z.number().int().min(1).max(1_000_000).optional(),
   })
   .refine(hasDifferentCoordinates, {
     message: "Pickup and dropoff must differ",

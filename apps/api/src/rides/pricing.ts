@@ -2,7 +2,7 @@ import type { ConfigService } from "@nestjs/config";
 
 import { haversineKm } from "../common/geo";
 import type { Place } from "../drivers/drivers.types";
-import type { FareEstimate } from "./rides.types";
+import type { FareEstimate, RouteResult } from "./rides.types";
 
 export interface PricingConfig {
   baseFare: number;
@@ -69,17 +69,19 @@ export function calculateFare(
   pickup: Place,
   dropoff: Place,
   config: PricingConfig,
+  route: RouteResult | null = null,
 ): FareEstimate {
-  const distanceKm = haversineKm(
-    pickup.latitude,
-    pickup.longitude,
-    dropoff.latitude,
-    dropoff.longitude,
-  );
-  const durationMin = Math.max(
-    1,
-    Math.ceil((distanceKm / config.averageSpeedKmh) * 60),
-  );
+  const distanceKm = route
+    ? route.distanceKm
+    : haversineKm(
+        pickup.latitude,
+        pickup.longitude,
+        dropoff.latitude,
+        dropoff.longitude,
+      );
+  const durationMin = route
+    ? route.durationMin
+    : Math.max(1, Math.ceil((distanceKm / config.averageSpeedKmh) * 60));
   const fare =
     Math.max(
       config.minimumFare,
@@ -94,5 +96,6 @@ export function calculateFare(
     estimatedFare: fare.toFixed(2),
     surgeMultiplier: config.surgeMultiplier.toFixed(2),
     currency: config.currency,
+    route: route?.geometry ?? null,
   };
 }

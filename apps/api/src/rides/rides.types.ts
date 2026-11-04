@@ -1,11 +1,23 @@
 import type { Ride } from "../drivers/drivers.types";
 
+export interface RouteGeometry {
+  type: "LineString";
+  coordinates: [number, number][];
+}
+
+export interface RouteResult {
+  distanceKm: number;
+  durationMin: number;
+  geometry: RouteGeometry;
+}
+
 export interface FareEstimate {
   estimatedDistance: string;
   estimatedDuration: number;
   estimatedFare: string;
   surgeMultiplier: string;
   currency: string;
+  route: RouteGeometry | null;
 }
 
 export interface ActiveRideResponse {

@@ -13,3 +13,13 @@ export function formatMemberSince(value: string): string {
     year: "numeric",
   }).format(new Date(value))
 }
+
+export function formatWholeEgp(value: string | number): string {
+  const amount = Number(value)
+
+  if (!Number.isFinite(amount)) {
+    return "0"
+  }
+
+  return String(Math.max(0, Math.round(amount)))
+}

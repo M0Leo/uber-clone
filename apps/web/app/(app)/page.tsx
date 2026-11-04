@@ -10,7 +10,8 @@ import { PlaceSearch } from "@/components/app/place-search"
 import { RideMap } from "@/components/app/ride-map"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
-import { useActiveRide } from "@/hooks/use-rides"
+import { useMapPlacePicker } from "@/hooks/use-map-place-picker"
+import { useActiveRide, useRideEstimate } from "@/hooks/use-rides"
 import { writeBookingDraft } from "@/lib/booking-draft"
 import type { Place } from "@/lib/ride-types"
 import { useAuthStore } from "@/stores/auth-store"
@@ -22,12 +23,44 @@ export default function HomePage() {
   const [dropoff, setDropoff] = useState<Place | null>(null)
   const activeRideQuery = useActiveRide()
   const activeRide = activeRideQuery.data?.ride ?? null
-  const canChooseRide = pickup !== null && dropoff !== null
+  const mapPickup = activeRide?.pickup ?? pickup
+  const mapDropoff = activeRide?.dropoff ?? dropoff
+  const mapEstimate = useRideEstimate(mapPickup, mapDropoff)
+  const { activeTarget, setActiveTarget, isResolving, handleMapClick } =
+    useMapPlacePicker({
+      dropoff,
+      setPickup,
+      setDropoff,
+    })
+  const canChooseRide = pickup !== null && dropoff !== null && !isResolving
+  const canPickOnMap =
+    !activeRide && !activeRideQuery.isLoading && !activeRideQuery.isError
+  const mapRoute = mapEstimate.isFetching
+    ? null
+    : (mapEstimate.data?.route ?? null)
+
+  function handlePickupChange(place: Place | null): void {
+    setPickup(place)
+
+    if (!place) {
+      setActiveTarget("pickup")
+    } else if (!dropoff) {
+      setActiveTarget("dropoff")
+    }
+  }
+
+  function handleDropoffChange(place: Place | null): void {
+    setDropoff(place)
+
+    if (!place) {
+      setActiveTarget("dropoff")
+    }
+  }
 
   function handleChooseRide(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault()
 
-    if (!pickup || !dropoff) {
+    if (!pickup || !dropoff || isResolving) {
       return
     }
 
@@ -131,7 +164,8 @@ export default function HomePage() {
                     placeholder="Pickup location"
                     icon={MapPin}
                     value={pickup}
-                    onValueChange={setPickup}
+                    onValueChange={handlePickupChange}
+                    onFocus={() => setActiveTarget("pickup")}
                   />
 
                   <div
@@ -145,7 +179,8 @@ export default function HomePage() {
                     placeholder="Where to?"
                     icon={Navigation}
                     value={dropoff}
-                    onValueChange={setDropoff}
+                    onValueChange={handleDropoffChange}
+                    onFocus={() => setActiveTarget("dropoff")}
                   />
 
                   <Button
@@ -169,8 +204,13 @@ export default function HomePage() {
             className="order-2 relative min-h-125 overflow-hidden rounded-2xl border bg-muted/30 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:min-h-155"
           >
             <RideMap
-              pickup={activeRide?.pickup ?? pickup}
-              dropoff={activeRide?.dropoff ?? dropoff}
+              pickup={mapPickup}
+              dropoff={mapDropoff}
+              route={mapRoute}
+              activeTarget={activeTarget}
+              onActiveTargetChange={setActiveTarget}
+              onMapClick={canPickOnMap ? handleMapClick : undefined}
+              isResolving={isResolving}
             />
           </section>
 

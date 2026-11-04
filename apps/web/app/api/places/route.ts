@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server"
 
 import type { Place } from "@/lib/ride-types"
 
-const NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
+const NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
+const NOMINATIM_REVERSE_URL = "https://nominatim.openstreetmap.org/reverse"
 const CACHE_TTL_MS = 60 * 60 * 1000
 const EMPTY_CACHE_TTL_MS = 60 * 1000
 const MAX_CACHE_ENTRIES = 100
@@ -83,11 +84,7 @@ function clientKey(request: NextRequest): string {
   const forwarded = request.headers.get("x-forwarded-for")
   const firstForwarded = forwarded?.split(",")[0]?.trim()
 
-  return (
-    firstForwarded ||
-    request.headers.get("x-real-ip") ||
-    "unknown"
-  )
+  return firstForwarded || request.headers.get("x-real-ip") || "unknown"
 }
 
 function rateLimitRetryAfter(key: string): number | null {
@@ -153,7 +150,7 @@ function toPlace(item: NominatimResult): Place | null {
 }
 
 async function fetchPlaces(query: string): Promise<Place[]> {
-  const url = new URL(NOMINATIM_URL)
+  const url = new URL(NOMINATIM_SEARCH_URL)
   url.searchParams.set("format", "jsonv2")
   url.searchParams.set("q", query)
   url.searchParams.set("limit", "6")
@@ -180,39 +177,45 @@ async function fetchPlaces(query: string): Promise<Place[]> {
     .filter((place): place is Place => place !== null)
 }
 
-export async function GET(request: NextRequest): Promise<NextResponse> {
-  const retryAfter = rateLimitRetryAfter(clientKey(request))
+async function fetchReversePlace(
+  latitude: number,
+  longitude: number,
+): Promise<Place[]> {
+  const url = new URL(NOMINATIM_REVERSE_URL)
+  url.searchParams.set("format", "jsonv2")
+  url.searchParams.set("lat", String(latitude))
+  url.searchParams.set("lon", String(longitude))
+  url.searchParams.set("zoom", "18")
+  url.searchParams.set("addressdetails", "0")
+  url.searchParams.set("accept-language", "en")
 
-  if (retryAfter !== null) {
-    return NextResponse.json(
-      {
-        results: [],
-        error: "Too many place searches. Please try again shortly.",
-      },
-      {
-        status: 429,
-        headers: { "Retry-After": String(retryAfter) },
-      },
-    )
+  const response = await fetch(url, {
+    headers: {
+      "User-Agent": USER_AGENT,
+    },
+    cache: "no-store",
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+  })
+
+  if (!response.ok) {
+    throw new Error(`Nominatim returned ${response.status}`)
   }
 
-  const query = request.nextUrl.searchParams.get("q")?.trim() ?? ""
+  const payload: unknown = await response.json()
 
-  if (query.length < MIN_QUERY_LENGTH) {
-    return NextResponse.json({ results: [] })
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    return []
   }
 
-  if (query.length > MAX_QUERY_LENGTH) {
-    return NextResponse.json(
-      {
-        results: [],
-        error: "Search query is too long.",
-      },
-      { status: 400 },
-    )
-  }
+  const place = toPlace(payload as NominatimResult)
 
-  const cacheKey = query.toLowerCase()
+  return place ? [place] : []
+}
+
+async function resolvePlaces(
+  cacheKey: string,
+  load: () => Promise<Place[]>,
+): Promise<NextResponse> {
   const cached = cache.get(cacheKey)
 
   if (cached && cached.expiresAt > Date.now()) {
@@ -222,7 +225,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   let pending = inFlight.get(cacheKey)
 
   if (!pending) {
-    pending = scheduleUpstream(() => fetchPlaces(query))
+    pending = scheduleUpstream(load)
     inFlight.set(cacheKey, pending)
     void pending
       .finally(() => inFlight.delete(cacheKey))
@@ -243,4 +246,75 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   } catch {
     return NextResponse.json({ results: [] }, { status: 502 })
   }
+}
+
+export async function GET(request: NextRequest): Promise<NextResponse> {
+  const retryAfter = rateLimitRetryAfter(clientKey(request))
+
+  if (retryAfter !== null) {
+    return NextResponse.json(
+      {
+        results: [],
+        error: "Too many place lookups. Please try again shortly.",
+      },
+      {
+        status: 429,
+        headers: { "Retry-After": String(retryAfter) },
+      },
+    )
+  }
+
+  const { searchParams } = request.nextUrl
+  const latParam = searchParams.get("lat")
+  const lonParam = searchParams.get("lon")
+
+  if (latParam !== null || lonParam !== null) {
+    const latitude = Number(latParam)
+    const longitude = Number(lonParam)
+
+    if (
+      latParam === null ||
+      lonParam === null ||
+      latParam.trim() === "" ||
+      lonParam.trim() === "" ||
+      !Number.isFinite(latitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      !Number.isFinite(longitude) ||
+      longitude < -180 ||
+      longitude > 180
+    ) {
+      return NextResponse.json(
+        {
+          results: [],
+          error: "Invalid coordinates.",
+        },
+        { status: 400 },
+      )
+    }
+
+    const cacheKey = `reverse:${latitude.toFixed(5)},${longitude.toFixed(5)}`
+
+    return resolvePlaces(cacheKey, () =>
+      fetchReversePlace(latitude, longitude),
+    )
+  }
+
+  const query = searchParams.get("q")?.trim() ?? ""
+
+  if (query.length < MIN_QUERY_LENGTH) {
+    return NextResponse.json({ results: [] })
+  }
+
+  if (query.length > MAX_QUERY_LENGTH) {
+    return NextResponse.json(
+      {
+        results: [],
+        error: "Search query is too long.",
+      },
+      { status: 400 },
+    )
+  }
+
+  return resolvePlaces(query.toLowerCase(), () => fetchPlaces(query))
 }

@@ -1,6 +1,11 @@
 "use client"
 
-import { useEffect, useState, type FormEvent } from "react"
+import {
+  useEffect,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import {
@@ -11,6 +16,7 @@ import {
   Loader2,
   MapPin,
   Navigation,
+  RotateCcw,
 } from "lucide-react"
 
 import { AppHeader } from "@/components/app/app-header"
@@ -18,6 +24,9 @@ import { PlaceSearch } from "@/components/app/place-search"
 import { RideMap } from "@/components/app/ride-map"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { useMapPlacePicker } from "@/hooks/use-map-place-picker"
 import { useCreateRide, useRideEstimate } from "@/hooks/use-rides"
 import { ApiError } from "@/lib/api-client"
 import {
@@ -25,6 +34,7 @@ import {
   readBookingDraft,
   writeBookingDraft,
 } from "@/lib/booking-draft"
+import { formatWholeEgp } from "@/lib/format"
 import type { PaymentMethod, Place } from "@/lib/ride-types"
 import { cn } from "@/lib/utils"
 
@@ -33,8 +43,22 @@ export default function NewRidePage() {
   const [pickup, setPickup] = useState<Place | null>(null)
   const [dropoff, setDropoff] = useState<Place | null>(null)
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH")
+  const [fareDraft, setFareDraft] = useState("")
+  const [fareTouched, setFareTouched] = useState(false)
+  const [formResetKey, setFormResetKey] = useState(0)
   const estimate = useRideEstimate(pickup, dropoff)
   const createRide = useCreateRide()
+  const { activeTarget, setActiveTarget, isResolving, handleMapClick, reset } =
+    useMapPlacePicker({
+      dropoff,
+      setPickup,
+      setDropoff,
+      onPlaceChange: () => {
+        setFareTouched(false)
+        setFareDraft("")
+        createRide.reset()
+      },
+    })
 
   const samePlace =
     pickup !== null &&
@@ -42,7 +66,35 @@ export default function NewRidePage() {
     pickup.latitude === dropoff.latitude &&
     pickup.longitude === dropoff.longitude
   const hasRoute = pickup !== null && dropoff !== null && !samePlace
-  const canSubmit = Boolean(hasRoute && estimate.data && !createRide.isPending)
+  const suggestedFare =
+    estimate.data !== undefined
+      ? Math.max(1, Math.round(Number(estimate.data.estimatedFare)))
+      : null
+  const fareValue = fareTouched
+    ? fareDraft
+    : suggestedFare !== null
+      ? String(suggestedFare)
+      : ""
+  const fareAmount = Number(fareValue)
+  const fareIsValid =
+    Number.isInteger(fareAmount) &&
+    fareAmount >= 1 &&
+    fareAmount <= 1_000_000
+  const fareError =
+    fareTouched && !fareIsValid
+      ? fareValue.trim() === ""
+        ? "Enter your fare before requesting a ride."
+        : "Enter a whole fare between EGP 1 and 1,000,000."
+      : null
+  const canSubmit = Boolean(
+    hasRoute &&
+    estimate.data &&
+    !estimate.isError &&
+    !estimate.isFetching &&
+    !createRide.isPending &&
+    !isResolving &&
+    fareIsValid,
+  )
   const isActiveRideError =
     createRide.error instanceof ApiError && createRide.error.status === 409
   const surge =
@@ -66,12 +118,13 @@ export default function NewRidePage() {
 
       setPickup(draft.pickup)
       setDropoff(draft.dropoff)
+      setActiveTarget("dropoff")
     })
 
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [setActiveTarget])
 
   useEffect(() => {
     if (pickup && dropoff) {
@@ -79,13 +132,40 @@ export default function NewRidePage() {
     }
   }, [dropoff, pickup])
 
+  function resetFare(): void {
+    setFareTouched(false)
+    setFareDraft("")
+    createRide.reset()
+  }
+
   function handlePickupChange(place: Place | null): void {
     setPickup(place)
-    createRide.reset()
+    resetFare()
+
+    if (!place) {
+      setActiveTarget("pickup")
+    } else if (!dropoff) {
+      setActiveTarget("dropoff")
+    }
   }
 
   function handleDropoffChange(place: Place | null): void {
     setDropoff(place)
+    resetFare()
+
+    if (!place) {
+      setActiveTarget("dropoff")
+    }
+  }
+
+  function handleFareChange(event: ChangeEvent<HTMLInputElement>): void {
+    const nextValue = event.target.value
+      .replace(/\D/g, "")
+      .replace(/^0+(?=\d)/, "")
+      .slice(0, 7)
+
+    setFareDraft(nextValue)
+    setFareTouched(true)
     createRide.reset()
   }
 
@@ -97,13 +177,17 @@ export default function NewRidePage() {
       !dropoff ||
       samePlace ||
       !estimate.data ||
+      estimate.isError ||
+      estimate.isFetching ||
+      isResolving ||
+      !fareIsValid ||
       createRide.isPending
     ) {
       return
     }
 
     createRide.mutate(
-      { pickup, dropoff, paymentMethod },
+      { pickup, dropoff, paymentMethod, fare: fareAmount },
       {
         onSuccess: () => {
           clearBookingDraft()
@@ -144,12 +228,14 @@ export default function NewRidePage() {
             <form onSubmit={handleSubmit} className="space-y-5">
               <div className="space-y-2">
                 <PlaceSearch
+                  key={`pickup-${formResetKey}`}
                   id="pickup"
                   label="Pickup location"
                   placeholder="Pickup location"
                   icon={MapPin}
                   value={pickup}
                   onValueChange={handlePickupChange}
+                  onFocus={() => setActiveTarget("pickup")}
                   disabled={createRide.isPending}
                 />
 
@@ -159,12 +245,14 @@ export default function NewRidePage() {
                 />
 
                 <PlaceSearch
+                  key={`destination-${formResetKey}`}
                   id="destination"
                   label="Destination"
                   placeholder="Where to?"
                   icon={Navigation}
                   value={dropoff}
                   onValueChange={handleDropoffChange}
+                  onFocus={() => setActiveTarget("dropoff")}
                   disabled={createRide.isPending}
                 />
 
@@ -175,78 +263,139 @@ export default function NewRidePage() {
                 )}
               </div>
 
-              <div
-                aria-live="polite"
-                className="rounded-xl border bg-muted/30 p-4"
-              >
-                {!pickup || !dropoff ? (
-                  <p className="text-sm text-muted-foreground">
-                    Pick a pickup and destination to see the fare.
-                  </p>
-                ) : samePlace ? (
-                  <p className="text-sm text-muted-foreground">
-                    Choose two different places to see the fare.
-                  </p>
-                ) : estimate.isLoading ? (
-                  <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <Loader2
-                      className="size-4 animate-spin"
-                      aria-hidden="true"
-                    />
-                    Calculating fare…
-                  </p>
-                ) : estimate.isError ? (
-                  <p role="alert" className="text-sm text-destructive">
-                    Couldn&apos;t estimate this route. Adjust the places and try
-                    again.
-                  </p>
-                ) : estimate.data ? (
-                  <>
-                    <dl className="grid grid-cols-2 gap-3">
-                      <div className="rounded-lg bg-background/60 p-3">
-                        <dt className="text-xs text-muted-foreground">
-                          Distance
-                        </dt>
-                        <dd className="mt-0.5 font-medium">
-                          {estimate.data.estimatedDistance} km
-                        </dd>
-                      </div>
-                      <div className="rounded-lg bg-background/60 p-3">
-                        <dt className="text-xs text-muted-foreground">
-                          Duration
-                        </dt>
-                        <dd className="mt-0.5 font-medium">
-                          {estimate.data.estimatedDuration} min
-                        </dd>
-                      </div>
-                    </dl>
+              <div className="rounded-xl border bg-muted/30 p-4">
+                <div aria-live="polite">
+                  {!pickup || !dropoff ? (
+                    <p className="text-sm text-muted-foreground">
+                      Pick a pickup and destination to see the fare.
+                    </p>
+                  ) : samePlace ? (
+                    <p className="text-sm text-muted-foreground">
+                      Choose two different places to see the fare.
+                    </p>
+                  ) : estimate.isLoading ? (
+                    <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                      <Loader2
+                        className="size-4 animate-spin"
+                        aria-hidden="true"
+                      />
+                      Calculating fare…
+                    </p>
+                  ) : estimate.isError ? (
+                    <p role="alert" className="text-sm text-destructive">
+                      Couldn&apos;t estimate this route. Adjust the places and
+                      try again.
+                    </p>
+                  ) : estimate.data ? (
+                    <>
+                      <dl className="grid grid-cols-2 gap-3">
+                        <div className="rounded-lg bg-background/60 p-3">
+                          <dt className="text-xs text-muted-foreground">
+                            Distance
+                          </dt>
+                          <dd className="mt-0.5 font-medium">
+                            {estimate.data.estimatedDistance} km
+                          </dd>
+                        </div>
+                        <div className="rounded-lg bg-background/60 p-3">
+                          <dt className="text-xs text-muted-foreground">
+                            Duration
+                          </dt>
+                          <dd className="mt-0.5 font-medium">
+                            {estimate.data.estimatedDuration} min
+                          </dd>
+                        </div>
+                      </dl>
 
-                    <div className="mt-3 flex items-end justify-between gap-3">
-                      <div>
-                        <p className="text-xs text-muted-foreground">
-                          Estimated fare
-                        </p>
-                        <p className="text-3xl font-semibold tracking-[-0.03em]">
-                          {estimate.data.currency} {estimate.data.estimatedFare}
-                        </p>
+                      <div className="mt-3 flex items-end justify-between gap-3">
+                        <div>
+                          <p className="text-xs text-muted-foreground">
+                            Suggested fare
+                          </p>
+                          <p className="text-3xl font-semibold tracking-[-0.03em]">
+                            {estimate.data.currency}{" "}
+                            {formatWholeEgp(estimate.data.estimatedFare)}
+                          </p>
+                        </div>
+
+                        {surge > 1 && (
+                          <span className="rounded-full bg-signal/10 px-2.5 py-1 text-xs font-medium text-signal">
+                            {estimate.data.surgeMultiplier}×
+                          </span>
+                        )}
                       </div>
 
-                      {surge > 1 && (
-                        <span className="rounded-full bg-signal/10 px-2.5 py-1 text-xs font-medium text-signal">
-                          {estimate.data.surgeMultiplier}×
-                        </span>
+                      {estimate.isFetching && (
+                        <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+                          <Loader2
+                            className="size-3.5 animate-spin"
+                            aria-hidden="true"
+                          />
+                          Updating route…
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      Pick a pickup and destination to see the fare.
+                    </p>
+                  )}
+                </div>
+
+                {estimate.data && !estimate.isError && (
+                  <div className="mt-4 border-t pt-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <Label htmlFor="fare">Your fare</Label>
+
+                      {fareTouched && suggestedFare !== null && (
+                        <button
+                          type="button"
+                          onClick={resetFare}
+                          disabled={createRide.isPending}
+                          className="text-xs font-medium text-muted-foreground underline underline-offset-4 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+                        >
+                          Use suggested
+                        </button>
                       )}
                     </div>
 
-                    <p className="mt-3 text-xs text-muted-foreground">
-                      Fare is an estimate. The server confirms it when you
-                      request.
+                    <div className="relative mt-1.5">
+                      <span className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-sm font-medium text-muted-foreground">
+                        {estimate.data.currency}
+                      </span>
+                      <Input
+                        id="fare"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="off"
+                        value={fareValue}
+                        onChange={handleFareChange}
+                        disabled={createRide.isPending}
+                        aria-invalid={fareError ? true : undefined}
+                        aria-describedby={
+                          fareError ? "fare-error" : "fare-hint"
+                        }
+                        className="pl-14 text-lg font-semibold"
+                      />
+                    </div>
+
+                    <p
+                      id="fare-hint"
+                      className="mt-1.5 text-xs text-muted-foreground"
+                    >
+                      Whole EGP only. This is the amount the driver sees.
                     </p>
-                  </>
-                ) : (
-                  <p className="text-sm text-muted-foreground">
-                    Pick a pickup and destination to see the fare.
-                  </p>
+
+                    {fareError && (
+                      <p
+                        id="fare-error"
+                        role="alert"
+                        className="mt-1.5 text-xs text-destructive"
+                      >
+                        {fareError}
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -361,7 +510,36 @@ export default function NewRidePage() {
             aria-label="Route map"
             className="relative order-2 min-h-125 overflow-hidden rounded-2xl border bg-muted/30 lg:min-h-155"
           >
-            <RideMap pickup={pickup} dropoff={dropoff} />
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon"
+              className="absolute bottom-3 left-3 z-10 shadow-sm"
+              onClick={() => {
+                reset()
+                resetFare()
+                setFormResetKey((key) => key + 1)
+                clearBookingDraft()
+              }}
+              disabled={createRide.isPending}
+              aria-label="Reset map selection"
+              title="Reset map selection"
+            >
+              <RotateCcw className="size-4" />
+            </Button>
+            <RideMap
+              pickup={pickup}
+              dropoff={dropoff}
+              route={
+                estimate.isFetching
+                  ? null
+                  : (estimate.data?.route ?? null)
+              }
+              activeTarget={activeTarget}
+              onActiveTargetChange={setActiveTarget}
+              onMapClick={createRide.isPending ? undefined : handleMapClick}
+              isResolving={isResolving}
+            />
           </section>
         </div>
       </main>
