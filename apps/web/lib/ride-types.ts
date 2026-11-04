@@ -1,0 +1,106 @@
+import type { AuthUser } from "./auth-types"
+
+export type RideStatus =
+  | "REQUESTED"
+  | "ACCEPTED"
+  | "IN_PROGRESS"
+  | "COMPLETED"
+  | "CANCELLED"
+
+export type PaymentMethod = "CASH" | "STRIPE"
+
+export type PaymentStatus =
+  | "PENDING"
+  | "PROCESSING"
+  | "COMPLETED"
+  | "FAILED"
+  | "REFUNDED"
+
+export interface Place {
+  latitude: number
+  longitude: number
+  address: string
+}
+
+export interface RideDriver {
+  id: string
+  fullName: string
+  photoUrl: string | null
+  rating: string
+  totalRides: number
+  vehicle: {
+    make: string
+    model: string
+    color: string
+    plateNumber: string
+  } | null
+}
+
+export interface RidePayment {
+  id: string
+  rideId: string
+  riderId: string
+  driverId: string
+  amount: string
+  currency: string
+  commission: string
+  driverEarnings: string
+  method: PaymentMethod
+  status: PaymentStatus
+  stripePaymentIntentId: string | null
+  failureReason: string | null
+  processedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface Ride {
+  id: string
+  riderId: string
+  driverId: string | null
+  status: RideStatus
+  pickup: Place
+  dropoff: Place
+  estimatedDistance: string
+  estimatedDuration: number
+  estimatedFare: string
+  actualDistance: string | null
+  actualDuration: number | null
+  finalFare: string | null
+  surgeMultiplier: string
+  currency: string
+  requestedAt: string
+  acceptedAt: string | null
+  startedAt: string | null
+  completedAt: string | null
+  cancelledAt: string | null
+  cancellationReason: string | null
+  rating: number | null
+  feedback: string | null
+  rider: AuthUser
+  driver: RideDriver | null
+  payment: RidePayment | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface FareEstimate {
+  estimatedDistance: string
+  estimatedDuration: number
+  estimatedFare: string
+  surgeMultiplier: string
+  currency: string
+}
+
+export interface EstimateRideInput {
+  pickup: Place
+  dropoff: Place
+}
+
+export interface CreateRideInput extends EstimateRideInput {
+  paymentMethod: PaymentMethod
+}
+
+export interface ActiveRideResponse {
+  ride: Ride | null
+}
