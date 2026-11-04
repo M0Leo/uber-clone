@@ -1,0 +1,42 @@
+import { z } from "zod";
+
+export const placeSchema = z.object({
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
+  address: z.string().trim().min(1).max(500),
+});
+
+const rideRouteShape = {
+  pickup: placeSchema,
+  dropoff: placeSchema,
+};
+
+function hasDifferentCoordinates(value: {
+  pickup: z.infer<typeof placeSchema>;
+  dropoff: z.infer<typeof placeSchema>;
+}): boolean {
+  return (
+    value.pickup.latitude !== value.dropoff.latitude ||
+    value.pickup.longitude !== value.dropoff.longitude
+  );
+}
+
+export const estimateRideSchema = z
+  .object(rideRouteShape)
+  .refine(hasDifferentCoordinates, {
+    message: "Pickup and dropoff must differ",
+    path: ["dropoff"],
+  });
+
+export const createRideSchema = z
+  .object({
+    ...rideRouteShape,
+    paymentMethod: z.enum(["CASH", "STRIPE"]),
+  })
+  .refine(hasDifferentCoordinates, {
+    message: "Pickup and dropoff must differ",
+    path: ["dropoff"],
+  });
+
+export type EstimateRideInput = z.infer<typeof estimateRideSchema>;
+export type CreateRideInput = z.infer<typeof createRideSchema>;
