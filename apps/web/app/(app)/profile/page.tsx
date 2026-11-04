@@ -6,7 +6,7 @@ import { LogoutButton } from "@/components/app/logout-button"
 import { useAuthStore } from "@/stores/auth-store"
 import { formatMemberSince, initials } from "@/lib/format"
 
-export default function HomePage() {
+export default function ProfilePage() {
   const user = useAuthStore((state) => state.user)
 
   if (!user) {
