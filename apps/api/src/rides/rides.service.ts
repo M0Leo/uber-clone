@@ -18,6 +18,7 @@ import type {
 import { calculateFare, readCommissionRate, readPricingConfig } from "./pricing";
 import type {
   ActiveRideResponse,
+  DriverLocationResponse,
   FareEstimate,
   RideCompletionResponse,
   RideOfferWindow,
@@ -741,6 +742,51 @@ export class RidesService {
     });
 
     return { ride: ride ? mapRide(ride) : null };
+  }
+
+  async getDriverLocation(
+    userId: string,
+    rideId: string,
+  ): Promise<DriverLocationResponse> {
+    const ride = await this.prisma.ride.findFirst({
+      where: {
+        id: rideId,
+        riderId: userId,
+        status: { in: ["ACCEPTED", "IN_PROGRESS"] },
+      },
+      select: {
+        driver: {
+          select: {
+            currentLatitude: true,
+            currentLongitude: true,
+            lastLocationUpdate: true,
+          },
+        },
+      },
+    });
+
+    if (!ride) {
+      throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+    }
+
+    const driver = ride.driver;
+
+    if (
+      !driver ||
+      driver.currentLatitude === null ||
+      driver.currentLongitude === null ||
+      driver.lastLocationUpdate === null
+    ) {
+      return { location: null };
+    }
+
+    return {
+      location: {
+        latitude: driver.currentLatitude.toNumber(),
+        longitude: driver.currentLongitude.toNumber(),
+        updatedAt: driver.lastLocationUpdate.toISOString(),
+      },
+    };
   }
 
   private async requireDriverId(

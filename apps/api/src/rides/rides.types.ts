@@ -31,6 +31,16 @@ export interface RideOfferWindow {
   expiresAt: string;
 }
 
+export interface DriverLocation {
+  latitude: number;
+  longitude: number;
+  updatedAt: string;
+}
+
+export interface DriverLocationResponse {
+  location: DriverLocation | null;
+}
+
 export interface RideCompletionResponse {
   ride: Ride;
   payment: Payment;

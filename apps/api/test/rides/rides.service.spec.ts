@@ -226,6 +226,16 @@ type DriverActions = {
       status: string;
     };
   }>;
+  getDriverLocation(
+    userId: string,
+    rideId: string,
+  ): Promise<{
+    location: {
+      latitude: number;
+      longitude: number;
+      updatedAt: string;
+    } | null;
+  }>;
 };
 
 function driverActions(service: RidesService): DriverActions {
@@ -921,6 +931,66 @@ describe("RidesService driver actions", () => {
             ]),
           }),
         }),
+      );
+    });
+  });
+
+  describe("getDriverLocation", () => {
+    it("returns the assigned driver's last location to the rider", async () => {
+      const { prisma, service } = createService();
+      prisma.ride.findFirst.mockResolvedValue({
+        driver: {
+          currentLatitude: new Prisma.Decimal("30.01100000"),
+          currentLongitude: new Prisma.Decimal("31.02200000"),
+          lastLocationUpdate: now,
+        },
+      });
+
+      const result = await driverActions(service).getDriverLocation(
+        "rider-1",
+        "ride-1",
+      );
+
+      expect(result).toEqual({
+        location: {
+          latitude: 30.011,
+          longitude: 31.022,
+          updatedAt: now.toISOString(),
+        },
+      });
+      expect(prisma.ride.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            id: "ride-1",
+            riderId: "rider-1",
+            status: { in: ["ACCEPTED", "IN_PROGRESS"] },
+          },
+        }),
+      );
+    });
+
+    it("returns null before the driver has shared a location", async () => {
+      const { prisma, service } = createService();
+      prisma.ride.findFirst.mockResolvedValue({
+        driver: {
+          currentLatitude: null,
+          currentLongitude: null,
+          lastLocationUpdate: null,
+        },
+      });
+
+      await expect(
+        driverActions(service).getDriverLocation("rider-1", "ride-1"),
+      ).resolves.toEqual({ location: null });
+    });
+
+    it("returns not found for a non-participant or inactive ride", async () => {
+      const { prisma, service } = createService();
+      prisma.ride.findFirst.mockResolvedValue(null);
+
+      await expectDomainError(
+        driverActions(service).getDriverLocation("rider-2", "ride-1"),
+        "RIDE_NOT_FOUND",
       );
     });
   });

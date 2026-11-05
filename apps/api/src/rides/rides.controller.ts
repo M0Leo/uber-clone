@@ -31,6 +31,7 @@ import {
 import { RidesService } from "./rides.service";
 import type {
   ActiveRideResponse,
+  DriverLocationResponse,
   FareEstimate,
   RideCompletionResponse,
   RideOfferWindow,
@@ -63,6 +64,15 @@ export class RidesController {
   @Roles("RIDER", "DRIVER")
   getActiveRide(@CurrentUser() user: AuthUser): Promise<ActiveRideResponse> {
     return this.ridesService.getActiveRide(user);
+  }
+
+  @Get(":rideId/driver-location")
+  @Roles("RIDER")
+  getDriverLocation(
+    @CurrentUser() user: AuthUser,
+    @Param("rideId", new ParseUUIDPipe()) rideId: string,
+  ): Promise<DriverLocationResponse> {
+    return this.ridesService.getDriverLocation(user.id, rideId);
   }
 
   @Post(":rideId/offer")
