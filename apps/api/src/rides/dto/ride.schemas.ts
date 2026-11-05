@@ -43,6 +43,12 @@ export const updateRideFareSchema = z.object({
   fare: z.number().int().min(1).max(1_000_000),
 });
 
+export const acceptRideSchema = z
+  .object({
+    expectedFare: z.number().positive().optional(),
+  })
+  .default({});
+
 export const completeRideSchema = z.object({
   actualDistance: z
     .string()
@@ -57,6 +63,7 @@ export const declineRideOfferSchema = z.object({
 
 export type EstimateRideInput = z.infer<typeof estimateRideSchema>;
 export type CreateRideInput = z.infer<typeof createRideSchema>;
+export type AcceptRideInput = z.infer<typeof acceptRideSchema>;
 export type UpdateRideFareInput = z.infer<typeof updateRideFareSchema>;
 export type CompleteRideInput = z.infer<typeof completeRideSchema>;
 export type DeclineRideOfferInput = z.infer<typeof declineRideOfferSchema>;

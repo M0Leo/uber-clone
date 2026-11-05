@@ -15,11 +15,13 @@ import { Roles } from "../auth/decorators/roles.decorator";
 import type { AuthUser } from "../auth/types/auth-user.type";
 import { ZodValidationPipe } from "../common/pipes/zod-validation.pipe";
 import {
+  acceptRideSchema,
   completeRideSchema,
   createRideSchema,
   declineRideOfferSchema,
   estimateRideSchema,
   updateRideFareSchema,
+  type AcceptRideInput,
   type CompleteRideInput,
   type CreateRideInput,
   type DeclineRideOfferInput,
@@ -91,8 +93,9 @@ export class RidesController {
   acceptRide(
     @CurrentUser() user: AuthUser,
     @Param("rideId", new ParseUUIDPipe()) rideId: string,
+    @Body(new ZodValidationPipe(acceptRideSchema)) dto: AcceptRideInput,
   ): Promise<Ride> {
-    return this.ridesService.acceptRide(user.id, rideId);
+    return this.ridesService.acceptRide(user.id, rideId, dto.expectedFare);
   }
 
   @Post(":rideId/start")

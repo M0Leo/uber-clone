@@ -233,7 +233,11 @@ export class RidesService {
     return mapRide(ride);
   }
 
-  async acceptRide(userId: string, rideId: string): Promise<Ride> {
+  async acceptRide(
+    userId: string,
+    rideId: string,
+    expectedFare?: number,
+  ): Promise<Ride> {
     const ride = await this.prisma.$transaction(async (tx) => {
       const driver = await this.requireAvailableDriver(tx, userId);
 
@@ -243,23 +247,6 @@ export class RidesService {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`driver:${driver.id}`}))`;
 
       const currentDriver = await this.requireAvailableDriver(tx, userId);
-      const reserved = await tx.driver.updateMany({
-        where: {
-          id: currentDriver.id,
-          isOnline: true,
-          isAvailable: true,
-        },
-        data: { isAvailable: false },
-      });
-
-      if (reserved.count === 0) {
-        throw new DomainException(
-          409,
-          "DRIVER_NOT_AVAILABLE",
-          "Driver is not available to accept a ride",
-        );
-      }
-
       const activeRide = await tx.ride.findFirst({
         where: {
           driverId: currentDriver.id,
@@ -278,11 +265,69 @@ export class RidesService {
 
       const requestedRide = await tx.ride.findUnique({
         where: { id: rideId },
-        select: { id: true, status: true, driverId: true },
+        select: {
+          id: true,
+          status: true,
+          driverId: true,
+          estimatedFare: true,
+        },
       });
 
       if (!requestedRide) {
         throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+      }
+
+      const offer = await tx.rideOffer.findUnique({
+        where: {
+          rideId_driverId: { rideId, driverId: currentDriver.id },
+        },
+      });
+
+      if (offer) {
+        if (
+          expectedFare === undefined ||
+          !offer.fareAtOffer.equals(expectedFare) ||
+          !requestedRide.estimatedFare.equals(expectedFare)
+        ) {
+          throw new DomainException(
+            409,
+            "RIDE_OFFER_CHANGED",
+            "The fare changed. Review the new offer before accepting.",
+          );
+        }
+
+        if (offer.resolution) {
+          throw new DomainException(
+            409,
+            "RIDE_OFFER_UNAVAILABLE",
+            "This ride offer is no longer available",
+          );
+        }
+
+        if (offer.expiresAt <= new Date()) {
+          throw new DomainException(
+            409,
+            "RIDE_OFFER_EXPIRED",
+            "This ride offer has expired",
+          );
+        }
+      }
+
+      const reserved = await tx.driver.updateMany({
+        where: {
+          id: currentDriver.id,
+          isOnline: true,
+          isAvailable: true,
+        },
+        data: { isAvailable: false },
+      });
+
+      if (reserved.count === 0) {
+        throw new DomainException(
+          409,
+          "DRIVER_NOT_AVAILABLE",
+          "Driver is not available to accept a ride",
+        );
       }
 
       if (
@@ -311,6 +356,13 @@ export class RidesService {
           "RIDE_NOT_AVAILABLE",
           "This ride is no longer available",
         );
+      }
+
+      if (offer) {
+        await tx.rideOffer.update({
+          where: { id: offer.id },
+          data: { resolution: "ACCEPTED", resolvedAt: new Date() },
+        });
       }
 
       return tx.ride.findUniqueOrThrow({

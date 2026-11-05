@@ -190,7 +190,11 @@ function createService() {
 }
 
 type DriverActions = {
-  acceptRide(userId: string, rideId: string): Promise<unknown>;
+  acceptRide(
+    userId: string,
+    rideId: string,
+    expectedFare?: number,
+  ): Promise<unknown>;
   openOffer(
     userId: string,
     rideId: string,
@@ -346,6 +350,76 @@ describe("RidesService driver actions", () => {
         "RIDE_NOT_AVAILABLE",
       );
       expect(tx.ride.findUniqueOrThrow).not.toHaveBeenCalled();
+    });
+
+    it("rejects an accept after the offer deadline", async () => {
+      const { tx, service } = createService();
+      tx.driver.findUnique.mockResolvedValue(driverRow());
+      tx.ride.findUnique.mockResolvedValue(
+        rideRow({ status: "REQUESTED", driverId: null, acceptedAt: null }),
+      );
+      tx.rideOffer.findUnique.mockResolvedValue(
+        offerRow({ expiresAt: new Date(now.getTime() - 1_000) }),
+      );
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "RIDE_OFFER_EXPIRED",
+      );
+      expect(tx.driver.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("rejects an accept when the fare changed", async () => {
+      const { tx, service } = createService();
+      tx.driver.findUnique.mockResolvedValue(driverRow());
+      tx.ride.findUnique.mockResolvedValue(
+        rideRow({ status: "REQUESTED", driverId: null, acceptedAt: null }),
+      );
+      tx.rideOffer.findUnique.mockResolvedValue(offerRow());
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 90),
+        "RIDE_OFFER_CHANGED",
+      );
+      expect(tx.ride.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("rejects an already resolved offer", async () => {
+      const { tx, service } = createService();
+      tx.driver.findUnique.mockResolvedValue(driverRow());
+      tx.ride.findUnique.mockResolvedValue(
+        rideRow({ status: "REQUESTED", driverId: null, acceptedAt: null }),
+      );
+      tx.rideOffer.findUnique.mockResolvedValue(
+        offerRow({ resolution: "REJECTED" }),
+      );
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "RIDE_OFFER_UNAVAILABLE",
+      );
+      expect(tx.driver.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("marks the offer accepted on a successful accept", async () => {
+      jest.useFakeTimers().setSystemTime(now);
+      const { tx, service } = createService();
+      tx.driver.findUnique.mockResolvedValue(driverRow());
+      tx.ride.findUnique.mockResolvedValue(
+        rideRow({ status: "REQUESTED", driverId: null, acceptedAt: null }),
+      );
+      tx.rideOffer.findUnique.mockResolvedValue(offerRow());
+      tx.driver.updateMany.mockResolvedValue({ count: 1 });
+      tx.ride.findFirst.mockResolvedValue(null);
+      tx.ride.updateMany.mockResolvedValue({ count: 1 });
+      tx.ride.findUniqueOrThrow.mockResolvedValue(rideRow());
+
+      await driverActions(service).acceptRide("user-1", "ride-1", 96);
+
+      expect(tx.rideOffer.update).toHaveBeenCalledWith({
+        where: { id: "offer-1" },
+        data: { resolution: "ACCEPTED", resolvedAt: expect.any(Date) },
+      });
     });
   });
 
