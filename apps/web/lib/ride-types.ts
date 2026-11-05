@@ -68,6 +68,7 @@ export interface Ride {
   currency: string
   requestedAt: string
   acceptedAt: string | null
+  arrivedAt: string | null
   startedAt: string | null
   completedAt: string | null
   cancelledAt: string | null
@@ -106,4 +107,25 @@ export interface UpdateRideFareInput {
 
 export interface ActiveRideResponse {
   ride: Ride | null
+}
+
+export interface RideOfferWindow {
+  rideId: string
+  fare: string
+  shownAt: string
+  expiresAt: string
+}
+
+export interface CompleteRideInput {
+  actualDistance: string
+  actualDuration: number
+}
+
+export interface RideCompletionResponse {
+  ride: Ride
+  payment: RidePayment
+}
+
+export interface DriverLocationResponse {
+  location: import("./driver-types").DriverLocation | null
 }

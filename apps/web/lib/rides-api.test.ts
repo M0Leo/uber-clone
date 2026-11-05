@@ -1,0 +1,78 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { apiRequest } from "./api-client"
+import { ridesApi } from "./rides-api"
+
+vi.mock("./api-client", () => ({
+  apiRequest: vi.fn(),
+}))
+
+const requestMock = vi.mocked(apiRequest)
+
+beforeEach(() => {
+  requestMock.mockReset()
+  requestMock.mockResolvedValue({})
+})
+
+describe("ridesApi driver actions", () => {
+  it("opens and declines a ride offer", async () => {
+    await ridesApi.openOffer("ride-1", "token")
+    await ridesApi.declineOffer("ride-1", "REJECTED", "token")
+
+    expect(requestMock).toHaveBeenNthCalledWith(1, "/rides/ride-1/offer", {
+      method: "POST",
+      token: "token",
+    })
+    expect(requestMock).toHaveBeenNthCalledWith(2, "/rides/ride-1/decline", {
+      method: "POST",
+      body: { reason: "REJECTED" },
+      token: "token",
+    })
+  })
+
+  it("accepts a ride with the reviewed fare", async () => {
+    await ridesApi.accept("ride-1", { expectedFare: 96 }, "token")
+
+    expect(requestMock).toHaveBeenCalledWith("/rides/ride-1/accept", {
+      method: "POST",
+      body: { expectedFare: 96 },
+      token: "token",
+    })
+  })
+
+  it("marks arrival and starts the ride", async () => {
+    await ridesApi.arrive("ride-1", "token")
+    await ridesApi.start("ride-1", "token")
+
+    expect(requestMock).toHaveBeenNthCalledWith(1, "/rides/ride-1/arrive", {
+      method: "POST",
+      token: "token",
+    })
+    expect(requestMock).toHaveBeenNthCalledWith(2, "/rides/ride-1/start", {
+      method: "POST",
+      token: "token",
+    })
+  })
+
+  it("completes the ride with actuals", async () => {
+    await ridesApi.complete(
+      "ride-1",
+      { actualDistance: "8.40", actualDuration: 22 },
+      "token",
+    )
+
+    expect(requestMock).toHaveBeenCalledWith("/rides/ride-1/complete", {
+      method: "POST",
+      body: { actualDistance: "8.40", actualDuration: 22 },
+      token: "token",
+    })
+  })
+
+  it("loads the assigned driver location", async () => {
+    await ridesApi.driverLocation("ride-1", "token")
+
+    expect(requestMock).toHaveBeenCalledWith(
+      "/rides/ride-1/driver-location",
+      { token: "token" },
+    )
+  })
+})

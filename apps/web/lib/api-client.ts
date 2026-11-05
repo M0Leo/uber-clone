@@ -7,16 +7,19 @@ export const API_BASE_URL =
 export class ApiError extends Error {
   readonly status: number
   readonly fieldErrors: Record<string, string>
+  readonly code: string | null
 
   constructor(
     message: string,
     status: number,
     fieldErrors: Record<string, string> = {},
+    code: string | null = null,
   ) {
     super(message)
     this.name = "ApiError"
     this.status = status
     this.fieldErrors = fieldErrors
+    this.code = code
   }
 }
 
@@ -32,6 +35,7 @@ interface RequestOptions {
 interface ErrorPayload {
   message?: string | string[]
   errors?: Array<{ path?: string; message?: string }>
+  code?: string
 }
 
 function errorMessage(payload: unknown, status: number): string {
@@ -70,6 +74,16 @@ function fieldErrors(payload: unknown): Record<string, string> {
 
     return result
   }, {})
+}
+
+function errorCode(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object" || !("code" in payload)) {
+    return null
+  }
+
+  const code = (payload as ErrorPayload).code
+
+  return typeof code === "string" && code.length > 0 ? code : null
 }
 
 let refreshPromise: Promise<string | null> | null = null
@@ -158,6 +172,7 @@ export async function apiRequest<T>(
       errorMessage(payload, response.status),
       response.status,
       fieldErrors(payload),
+      errorCode(payload),
     )
   }
 

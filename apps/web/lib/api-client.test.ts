@@ -77,6 +77,24 @@ describe("apiRequest", () => {
     })
   })
 
+  it("exposes the API domain error code", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(
+        {
+          statusCode: 404,
+          message: "Driver profile not found",
+          code: "DRIVER_PROFILE_NOT_FOUND",
+        },
+        { status: 404 },
+      ),
+    )
+
+    await expect(apiRequest("/drivers/me")).rejects.toMatchObject({
+      status: 404,
+      code: "DRIVER_PROFILE_NOT_FOUND",
+    })
+  })
+
   it("falls back to a useful message when the API returns no body", async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 500 }))
 
