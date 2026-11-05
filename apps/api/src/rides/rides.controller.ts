@@ -17,10 +17,12 @@ import { ZodValidationPipe } from "../common/pipes/zod-validation.pipe";
 import {
   completeRideSchema,
   createRideSchema,
+  declineRideOfferSchema,
   estimateRideSchema,
   updateRideFareSchema,
   type CompleteRideInput,
   type CreateRideInput,
+  type DeclineRideOfferInput,
   type EstimateRideInput,
   type UpdateRideFareInput,
 } from "./dto/ride.schemas";
@@ -29,6 +31,7 @@ import type {
   ActiveRideResponse,
   FareEstimate,
   RideCompletionResponse,
+  RideOfferWindow,
 } from "./rides.types";
 import type { Ride } from "../drivers/drivers.types";
 
@@ -58,6 +61,28 @@ export class RidesController {
   @Roles("RIDER", "DRIVER")
   getActiveRide(@CurrentUser() user: AuthUser): Promise<ActiveRideResponse> {
     return this.ridesService.getActiveRide(user);
+  }
+
+  @Post(":rideId/offer")
+  @HttpCode(HttpStatus.OK)
+  @Roles("DRIVER")
+  openOffer(
+    @CurrentUser() user: AuthUser,
+    @Param("rideId", new ParseUUIDPipe()) rideId: string,
+  ): Promise<RideOfferWindow> {
+    return this.ridesService.openOffer(user.id, rideId);
+  }
+
+  @Post(":rideId/decline")
+  @HttpCode(HttpStatus.OK)
+  @Roles("DRIVER")
+  declineOffer(
+    @CurrentUser() user: AuthUser,
+    @Param("rideId", new ParseUUIDPipe()) rideId: string,
+    @Body(new ZodValidationPipe(declineRideOfferSchema))
+    dto: DeclineRideOfferInput,
+  ): Promise<void> {
+    return this.ridesService.declineOffer(user.id, rideId, dto.reason);
   }
 
   @Post(":rideId/accept")

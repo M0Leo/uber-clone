@@ -11,6 +11,7 @@ import { PrismaService } from "../prisma/prisma.service";
 import type {
   CompleteRideInput,
   CreateRideInput,
+  DeclineRideOfferInput,
   EstimateRideInput,
   UpdateRideFareInput,
 } from "./dto/ride.schemas";
@@ -19,13 +20,29 @@ import type {
   ActiveRideResponse,
   FareEstimate,
   RideCompletionResponse,
+  RideOfferWindow,
 } from "./rides.types";
 import { RoutingService } from "./routing.service";
 
 const ACTIVE_RIDE_STATUSES = ["REQUESTED", "ACCEPTED", "IN_PROGRESS"] as const;
 const COMPLETED_RIDE_VISIBLE_MS = 60 * 1000;
+const RIDE_OFFER_WINDOW_MS = 15_000;
 
 type RideClient = Pick<Prisma.TransactionClient, "ride">;
+
+function mapRideOfferWindow(offer: {
+  rideId: string;
+  fareAtOffer: Prisma.Decimal;
+  shownAt: Date;
+  expiresAt: Date;
+}): RideOfferWindow {
+  return {
+    rideId: offer.rideId,
+    fare: offer.fareAtOffer.toFixed(2),
+    shownAt: offer.shownAt.toISOString(),
+    expiresAt: offer.expiresAt.toISOString(),
+  };
+}
 
 @Injectable()
 export class RidesService {
@@ -303,6 +320,128 @@ export class RidesService {
     });
 
     return mapRide(ride);
+  }
+
+  async openOffer(userId: string, rideId: string): Promise<RideOfferWindow> {
+    return this.prisma.$transaction(async (tx) => {
+      const driver = await this.requireAvailableDriver(tx, userId);
+
+      // Serialize offer windows for this driver so multiple tabs cannot race
+      // the same ride into two different deadlines.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`driver:${driver.id}`}))`;
+
+      const ride = await tx.ride.findUnique({
+        where: { id: rideId },
+        select: {
+          id: true,
+          status: true,
+          driverId: true,
+          estimatedFare: true,
+        },
+      });
+
+      if (!ride) {
+        throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+      }
+
+      if (ride.status !== "REQUESTED" || ride.driverId !== null) {
+        throw new DomainException(
+          409,
+          "RIDE_NOT_AVAILABLE",
+          "This ride is no longer available",
+        );
+      }
+
+      const existing = await tx.rideOffer.findUnique({
+        where: {
+          rideId_driverId: { rideId, driverId: driver.id },
+        },
+      });
+      const currentFare = ride.estimatedFare;
+
+      if (existing && existing.fareAtOffer.equals(currentFare)) {
+        if (existing.resolution) {
+          throw new DomainException(
+            409,
+            "RIDE_OFFER_UNAVAILABLE",
+            "This ride offer is no longer available",
+          );
+        }
+
+        return mapRideOfferWindow(existing);
+      }
+
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + RIDE_OFFER_WINDOW_MS);
+
+      if (existing) {
+        const updated = await tx.rideOffer.update({
+          where: { id: existing.id },
+          data: {
+            fareAtOffer: currentFare,
+            shownAt: now,
+            expiresAt,
+            resolution: null,
+            resolvedAt: null,
+          },
+        });
+
+        return mapRideOfferWindow(updated);
+      }
+
+      const created = await tx.rideOffer.create({
+        data: {
+          rideId,
+          driverId: driver.id,
+          fareAtOffer: currentFare,
+          shownAt: now,
+          expiresAt,
+        },
+      });
+
+      return mapRideOfferWindow(created);
+    });
+  }
+
+  async declineOffer(
+    userId: string,
+    rideId: string,
+    reason: DeclineRideOfferInput["reason"],
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      const driver = await this.requireDriverId(tx, userId);
+      const ride = await tx.ride.findUnique({
+        where: { id: rideId },
+        select: { id: true, estimatedFare: true },
+      });
+
+      if (!ride) {
+        throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+      }
+
+      const offer = await tx.rideOffer.findUnique({
+        where: {
+          rideId_driverId: { rideId, driverId: driver.id },
+        },
+      });
+
+      if (!offer) {
+        throw new DomainException(
+          404,
+          "RIDE_OFFER_NOT_FOUND",
+          "Ride offer not found",
+        );
+      }
+
+      if (offer.resolution || !offer.fareAtOffer.equals(ride.estimatedFare)) {
+        return;
+      }
+
+      await tx.rideOffer.update({
+        where: { id: offer.id },
+        data: { resolution: reason, resolvedAt: new Date() },
+      });
+    });
   }
 
   async startRide(userId: string, rideId: string): Promise<Ride> {

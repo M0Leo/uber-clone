@@ -51,7 +51,12 @@ export const completeRideSchema = z.object({
   actualDuration: z.number().int().min(1),
 });
 
+export const declineRideOfferSchema = z.object({
+  reason: z.enum(["REJECTED", "EXPIRED"]),
+});
+
 export type EstimateRideInput = z.infer<typeof estimateRideSchema>;
 export type CreateRideInput = z.infer<typeof createRideSchema>;
 export type UpdateRideFareInput = z.infer<typeof updateRideFareSchema>;
 export type CompleteRideInput = z.infer<typeof completeRideSchema>;
+export type DeclineRideOfferInput = z.infer<typeof declineRideOfferSchema>;

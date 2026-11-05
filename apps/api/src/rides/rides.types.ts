@@ -24,6 +24,13 @@ export interface ActiveRideResponse {
   ride: Ride | null;
 }
 
+export interface RideOfferWindow {
+  rideId: string;
+  fare: string;
+  shownAt: string;
+  expiresAt: string;
+}
+
 export interface RideCompletionResponse {
   ride: Ride;
   payment: Payment;
