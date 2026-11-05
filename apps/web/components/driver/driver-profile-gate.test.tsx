@@ -133,6 +133,16 @@ describe("DriverProfileGate", () => {
     expect(replaceMock).not.toHaveBeenCalled()
   })
 
+  it("keeps onboarding mounted while the profile request is loading", () => {
+    pathnameMock.mockReturnValue("/driver/onboarding")
+    profileQueryMock.mockReturnValue(query({ isLoading: true }))
+
+    renderGate()
+
+    expect(screen.getByText("Driver content")).toBeVisible()
+    expect(replaceMock).not.toHaveBeenCalled()
+  })
+
   it("renders onboarding even when a profile already exists", () => {
     pathnameMock.mockReturnValue("/driver/onboarding")
     profileQueryMock.mockReturnValue(query({ data: driverProfile() }))

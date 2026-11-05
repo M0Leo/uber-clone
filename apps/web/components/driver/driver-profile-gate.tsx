@@ -28,15 +28,15 @@ export function DriverProfileGate({ children }: { children: ReactNode }) {
     }
   }, [isMissingProfile, isOnboarding, pathname, router])
 
+  if (isOnboarding) {
+    return <>{children}</>
+  }
+
   if (profileQuery.isLoading) {
     return <AuthLoading compact label="Loading your driver profile" />
   }
 
   if (isMissingProfile) {
-    if (isOnboarding) {
-      return <>{children}</>
-    }
-
     return <AuthLoading compact label="Preparing your driver setup" />
   }
 
