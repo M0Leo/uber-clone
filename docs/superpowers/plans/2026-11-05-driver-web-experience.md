@@ -898,7 +898,7 @@ git commit -m "feat(web): add driver API types and clients"
 - Produces:
   - `driverKeys`
   - `useDriverProfile()`, `useCreateDriverProfile()`, `useUpdateDriverLicense()`, `useUpdateDriverStatus()`, `useUpdateDriverLocation()`, `useCreateVehicle()`, `useUpdateVehicle()`
-  - `useNearbyRideRequests(location: MapCoordinates | null, enabled: boolean)`
+  - `useNearbyRideRequests(location: MapCoordinates | null, enabled: boolean)` returning the React Query result for `Paginated<RideRequestSummary>`
   - `useRiderDriverLocation(ride: Ride | null)`
   - `useArriveRide()`, `useStartRide()`, `useCompleteRide()`
   - `useGeolocation({ enabled, intervalMs })`
@@ -1442,7 +1442,7 @@ When enabled, requests are non-empty, no offer is open, no open request is in fl
 
 Add `OfferSheet` as a labelled modal. Use a small focus trap: store the previously focused element, focus Accept on mount, cycle Tab within the dialog, handle Escape as Reject, restore focus on close, and do not close on backdrop click. Include a visible close control that also acts as Reject. Announce the dialog and use `role="timer"` for the countdown. Show an inline error area for failures.
 
-Mount `<OfferSurface />` inside `DriverShell` so offers can appear over `/driver` and `/driver/profile`. `OfferSurface` keeps an `offerOpen` state callback from `useOfferFlow`. It reads the profile, active ride, and location context, then calls `useNearbyRideRequests` with `enabled = profile.isOnline && profile.isAvailable && !activeRide && Boolean(coordinates) && !offerOpen`. It passes the resulting requests to `useOfferFlow` and renders `OfferSheet`. On accepted, `router.push("/driver/ride")`.
+Mount `<OfferSurface />` inside `DriverShell` so offers can appear over `/driver` and `/driver/profile`. `OfferSurface` keeps an `offerOpen` state callback from `useOfferFlow`. It reads the profile, active ride, and location context, then calls `useNearbyRideRequests` with `enabled = profile.isOnline && profile.isAvailable && !activeRide && Boolean(coordinates) && !offerOpen`. It passes `requestsQuery.data?.data ?? []` to `useOfferFlow` and renders `OfferSheet`. On accepted, `router.push("/driver/ride")`.
 
 When `useOfferFlow` exposes an error and no offer is open, render a small non-blocking alert above the page content with the message and a retry action. Retry calls `flow.retry()` when a pending ride id exists, then invalidates the requests query. If the offer-window request failed, no countdown or Accept control is shown; the next poll (or retry) can try again.
 
