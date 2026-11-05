@@ -91,6 +91,21 @@ describe("LoginForm", () => {
     expect(pushMock).toHaveBeenCalledWith("/")
   })
 
+  it("sends a driver to the driver home", async () => {
+    const user = userEvent.setup()
+    loginMock.mockResolvedValue({
+      ...authResponse,
+      user: { ...authResponse.user, role: "DRIVER" },
+    })
+    renderWithQuery(<LoginForm />)
+
+    await user.type(screen.getByLabelText("Email"), "mona@example.com")
+    await user.type(screen.getByLabelText("Password"), "Ride1234")
+    await user.click(screen.getByRole("button", { name: /sign in/i }))
+
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith("/driver"))
+  })
+
   it("shows the server message when sign in fails", async () => {
     const user = userEvent.setup()
     loginMock.mockRejectedValue(new Error("Invalid email or password"))

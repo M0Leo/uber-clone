@@ -4,23 +4,36 @@ import Link from "next/link"
 import { usePathname } from "next/navigation"
 
 import { Logo } from "@/components/brand/logo"
+import type { UserRole } from "@/lib/auth-types"
+import { isNavItemActive } from "@/lib/navigation"
 import { cn } from "@/lib/utils"
+import { useAuthStore } from "@/stores/auth-store"
 import { LogoutButton } from "./logout-button"
 import { ThemeToggle } from "./theme-toggle"
 
-const navigation = [
+const riderNavigation = [
   { href: "/", label: "Home" },
   { href: "/profile", label: "Profile" },
 ]
 
+const driverNavigation = [
+  { href: "/driver", label: "Drive" },
+  { href: "/driver/profile", label: "Profile" },
+]
+
 export function AppHeader() {
   const pathname = usePathname()
+  const user = useAuthStore((state) => state.user)
+  const role: UserRole = user?.role ?? "RIDER"
+  const isDriver = role === "DRIVER"
+  const navigation = isDriver ? driverNavigation : riderNavigation
+  const logoHref = isDriver ? "/driver" : "/"
 
   return (
     <header className="sticky top-0 z-20 border-b border-border/70 bg-background/80 backdrop-blur-xl">
       <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between px-5 sm:px-8">
         <Link
-          href="/"
+          href={logoHref}
           aria-label="Relay home"
           className="rounded-xl focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
         >
@@ -29,13 +42,13 @@ export function AppHeader() {
 
         <nav
           aria-label="Main navigation"
-          className="flex items-center gap-1 text-sm font-medium text-muted-foreground"
+          className={cn(
+            "items-center gap-1 text-sm font-medium text-muted-foreground",
+            isDriver ? "hidden md:flex" : "flex",
+          )}
         >
           {navigation.map((item) => {
-            const isActive =
-              item.href === "/"
-                ? pathname === "/" || pathname.startsWith("/rides")
-                : pathname.startsWith(item.href)
+            const isActive = isNavItemActive(role, pathname, item.href)
 
             return (
               <Link

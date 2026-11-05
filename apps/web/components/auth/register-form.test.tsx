@@ -82,7 +82,7 @@ describe("RegisterForm", () => {
       )
     })
     expect(useAuthStore.getState().status).toBe("authenticated")
-    expect(pushMock).toHaveBeenCalledWith("/")
+    expect(pushMock).toHaveBeenCalledWith("/driver")
   })
 
   it("blocks a weak password before calling the API", async () => {

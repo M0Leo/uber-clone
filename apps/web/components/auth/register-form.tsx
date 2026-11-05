@@ -47,8 +47,8 @@ export function RegisterForm() {
     setErrors({})
 
     try {
-      await register.mutateAsync(parsed.data)
-      router.push("/")
+      const session = await register.mutateAsync(parsed.data)
+      router.push(session.user.role === "DRIVER" ? "/driver" : "/")
     } catch (error) {
       if (error instanceof ApiError) {
         setErrors(error.fieldErrors)

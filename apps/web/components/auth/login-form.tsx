@@ -36,8 +36,8 @@ export function LoginForm() {
     setErrors({})
 
     try {
-      await login.mutateAsync(parsed.data)
-      router.push("/")
+      const session = await login.mutateAsync(parsed.data)
+      router.push(session.user.role === "DRIVER" ? "/driver" : "/")
     } catch (error) {
       if (error instanceof ApiError) {
         setErrors(error.fieldErrors)

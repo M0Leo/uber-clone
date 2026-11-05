@@ -24,13 +24,14 @@ export function AuthGuard({ children }: { children: ReactNode }) {
 
 export function GuestOnly({ children }: { children: ReactNode }) {
   const status = useAuthStore((state) => state.status)
+  const user = useAuthStore((state) => state.user)
   const router = useRouter()
 
   useEffect(() => {
     if (status === "authenticated") {
-      router.replace("/")
+      router.replace(user?.role === "DRIVER" ? "/driver" : "/")
     }
-  }, [router, status])
+  }, [router, status, user?.role])
 
   if (status === "unauthenticated") {
     return <>{children}</>
