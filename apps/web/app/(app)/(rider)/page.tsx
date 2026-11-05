@@ -6,12 +6,17 @@ import { ArrowRight, Clock, MapPin, Navigation } from "lucide-react"
 
 import { ActiveRideCard } from "@/components/app/active-ride-card"
 import { AppHeader } from "@/components/app/app-header"
+import { DriverLocationStatus } from "@/components/app/driver-location-status"
 import { PlaceSearch } from "@/components/app/place-search"
 import { RideMap } from "@/components/app/ride-map"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { useMapPlacePicker } from "@/hooks/use-map-place-picker"
-import { useActiveRide, useRideEstimate } from "@/hooks/use-rides"
+import {
+  useActiveRide,
+  useRideEstimate,
+  useRiderDriverLocation,
+} from "@/hooks/use-rides"
 import { writeBookingDraft } from "@/lib/booking-draft"
 import type { Place } from "@/lib/ride-types"
 import { useAuthStore } from "@/stores/auth-store"
@@ -23,6 +28,12 @@ export default function HomePage() {
   const [dropoff, setDropoff] = useState<Place | null>(null)
   const activeRideQuery = useActiveRide()
   const activeRide = activeRideQuery.data?.ride ?? null
+  const driverLocationQuery = useRiderDriverLocation(activeRide)
+  const showDriverLocation =
+    activeRide?.status === "ACCEPTED" || activeRide?.status === "IN_PROGRESS"
+  const driverLocation = showDriverLocation
+    ? (driverLocationQuery.data?.location ?? null)
+    : null
   const mapPickup = activeRide?.pickup ?? pickup
   const mapDropoff = activeRide?.dropoff ?? dropoff
   const mapEstimate = useRideEstimate(mapPickup, mapDropoff)
@@ -127,6 +138,13 @@ export default function HomePage() {
               <div className="space-y-3">
                 <ActiveRideCard key={activeRide.id} ride={activeRide} />
 
+                {showDriverLocation && (
+                  <DriverLocationStatus
+                    location={driverLocation}
+                    isError={driverLocationQuery.isError}
+                  />
+                )}
+
                 {activeRideQuery.isError && (
                   <div
                     role="alert"
@@ -204,6 +222,7 @@ export default function HomePage() {
               pickup={mapPickup}
               dropoff={mapDropoff}
               route={mapRoute}
+              driverLocation={driverLocation}
               activeTarget={activeTarget}
               onActiveTargetChange={setActiveTarget}
               onMapClick={canPickOnMap ? handleMapClick : undefined}

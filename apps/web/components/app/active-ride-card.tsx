@@ -50,6 +50,10 @@ const STATUS_COPY: Record<
 
 function statusDescription(ride: Ride): string {
   if (ride.status === "ACCEPTED") {
+    if (ride.arrivedAt) {
+      return "Your driver has arrived."
+    }
+
     return `${ride.driver?.fullName ?? "Your driver"} is heading to your pickup.`
   }
 

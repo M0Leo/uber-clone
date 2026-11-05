@@ -97,6 +97,7 @@ export function RideMap({
   const dropoffMarker = useRef<Marker | null>(null)
   const driverMarker = useRef<Marker | null>(null)
   const hasCenteredOnDriver = useRef(false)
+  const lastFitKey = useRef("")
   const onMapClickRef = useRef(onMapClick)
   const latestPlaces = useRef({ pickup, dropoff })
   const latestRoute = useRef(route)
@@ -404,6 +405,17 @@ export function RideMap({
         ? routeCoordinates
         : endpointCoordinates
 
+    if (coordinates.length === 0) {
+      return
+    }
+
+    const nextFitKey = `${pickupKey}|${dropoffKey}|${routeKey}`
+
+    if (lastFitKey.current === nextFitKey) {
+      return
+    }
+
+    lastFitKey.current = nextFitKey
     fitMapToCoordinates(map, coordinates)
   }, [dropoffKey, isReady, pickupKey, routeKey])
 
