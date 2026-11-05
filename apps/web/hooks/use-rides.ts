@@ -4,8 +4,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ridesApi } from "@/lib/rides-api"
 import type {
   ActiveRideResponse,
+  CompleteRideInput,
   CreateRideInput,
   Place,
+  Ride,
 } from "@/lib/ride-types"
 import { useAuthStore } from "@/stores/auth-store"
 
@@ -13,6 +15,8 @@ export const rideKeys = {
   all: ["rides"] as const,
   active: (userId: string | null | undefined) =>
     ["rides", "active", userId] as const,
+  driverLocation: (rideId: string | null | undefined) =>
+    ["rides", "driver-location", rideId] as const,
   estimate: (pickup: Place | null, dropoff: Place | null) =>
     [
       "rides",
@@ -45,6 +49,99 @@ export function useActiveRide() {
       }
 
       return query.state.status === "error" ? 15_000 : false
+    },
+  })
+}
+
+export function useRiderDriverLocation(ride: Ride | null) {
+  const token = useAuthStore((state) => state.accessToken)
+  const rideId = ride?.id ?? null
+  const isActive =
+    ride?.status === "ACCEPTED" || ride?.status === "IN_PROGRESS"
+
+  return useQuery({
+    queryKey: rideKeys.driverLocation(rideId),
+    queryFn: () => {
+      if (!token || !rideId) {
+        throw new Error("Not tracking an active ride")
+      }
+
+      return ridesApi.driverLocation(rideId, token)
+    },
+    enabled: Boolean(token && rideId && isActive),
+    refetchInterval: isActive ? 5_000 : false,
+    select: (data) => (isActive ? data : { location: null }),
+  })
+}
+
+export function useArriveRide() {
+  const token = useAuthStore((state) => state.accessToken)
+  const userId = useAuthStore((state) => state.user?.id)
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (rideId: string) => {
+      if (!token) {
+        throw new Error("Not authenticated")
+      }
+
+      return ridesApi.arrive(rideId, token)
+    },
+    onSuccess: (ride) => {
+      queryClient.setQueryData<ActiveRideResponse>(rideKeys.active(userId), {
+        ride,
+      })
+      void queryClient.invalidateQueries({ queryKey: rideKeys.all })
+    },
+  })
+}
+
+export function useStartRide() {
+  const token = useAuthStore((state) => state.accessToken)
+  const userId = useAuthStore((state) => state.user?.id)
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (rideId: string) => {
+      if (!token) {
+        throw new Error("Not authenticated")
+      }
+
+      return ridesApi.start(rideId, token)
+    },
+    onSuccess: (ride) => {
+      queryClient.setQueryData<ActiveRideResponse>(rideKeys.active(userId), {
+        ride,
+      })
+      void queryClient.invalidateQueries({ queryKey: rideKeys.all })
+    },
+  })
+}
+
+export function useCompleteRide() {
+  const token = useAuthStore((state) => state.accessToken)
+  const userId = useAuthStore((state) => state.user?.id)
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: ({
+      rideId,
+      input,
+    }: {
+      rideId: string
+      input: CompleteRideInput
+    }) => {
+      if (!token) {
+        throw new Error("Not authenticated")
+      }
+
+      return ridesApi.complete(rideId, input, token)
+    },
+    onSuccess: () => {
+      queryClient.setQueryData<ActiveRideResponse>(rideKeys.active(userId), {
+        ride: null,
+      })
+      void queryClient.invalidateQueries({ queryKey: rideKeys.all })
     },
   })
 }

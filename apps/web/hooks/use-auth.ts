@@ -11,6 +11,7 @@ import { authApi } from "@/lib/auth-api"
 import { clearBookingDraft } from "@/lib/booking-draft"
 import { useAuthStore } from "@/stores/auth-store"
 import { rideKeys } from "./use-rides"
+import { driverKeys } from "./use-driver-profile"
 
 export const authKeys = {
   session: ["auth", "session"] as const,
@@ -19,6 +20,8 @@ export const authKeys = {
 function clearRideState(queryClient: QueryClient): void {
   void queryClient.cancelQueries({ queryKey: rideKeys.all })
   queryClient.removeQueries({ queryKey: rideKeys.all })
+  void queryClient.cancelQueries({ queryKey: driverKeys.all })
+  queryClient.removeQueries({ queryKey: driverKeys.all })
   clearBookingDraft()
 }
 
