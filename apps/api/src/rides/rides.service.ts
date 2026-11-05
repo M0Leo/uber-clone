@@ -496,12 +496,66 @@ export class RidesService {
     });
   }
 
+  async arriveRide(userId: string, rideId: string): Promise<Ride> {
+    const ride = await this.prisma.$transaction(async (tx) => {
+      const driver = await this.requireDriverId(tx, userId);
+      const existing = await tx.ride.findUnique({
+        where: { id: rideId },
+        select: {
+          id: true,
+          driverId: true,
+          status: true,
+          arrivedAt: true,
+        },
+      });
+
+      if (!existing) {
+        throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+      }
+
+      if (
+        existing.status !== "ACCEPTED" ||
+        existing.driverId !== driver.id
+      ) {
+        throw new DomainException(
+          409,
+          "INVALID_RIDE_STATUS",
+          "This ride cannot be marked as arrived",
+        );
+      }
+
+      if (!existing.arrivedAt) {
+        await tx.ride.updateMany({
+          where: {
+            id: rideId,
+            driverId: driver.id,
+            status: "ACCEPTED",
+            arrivedAt: null,
+          },
+          data: { arrivedAt: new Date() },
+        });
+      }
+
+      return tx.ride.findUniqueOrThrow({
+        where: { id: rideId },
+        include: driverRideInclude,
+      });
+    });
+
+    return mapRide(ride);
+  }
+
   async startRide(userId: string, rideId: string): Promise<Ride> {
     const ride = await this.prisma.$transaction(async (tx) => {
       const driver = await this.requireDriverId(tx, userId);
       const existing = await tx.ride.findUnique({
         where: { id: rideId },
-        select: { id: true, driverId: true, status: true },
+        select: {
+          id: true,
+          driverId: true,
+          status: true,
+          arrivedAt: true,
+        },
       });
 
       if (!existing) {
@@ -519,11 +573,20 @@ export class RidesService {
         );
       }
 
+      if (!existing.arrivedAt) {
+        throw new DomainException(
+          409,
+          "ARRIVAL_REQUIRED",
+          "Mark arrival at pickup before starting the ride",
+        );
+      }
+
       const started = await tx.ride.updateMany({
         where: {
           id: rideId,
           driverId: driver.id,
           status: "ACCEPTED",
+          arrivedAt: { not: null },
         },
         data: { status: "IN_PROGRESS", startedAt: new Date() },
       });

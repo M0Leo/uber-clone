@@ -81,6 +81,7 @@ function rideRow(overrides: Record<string, unknown> = {}) {
     surgeMultiplier: new Prisma.Decimal("1.00"),
     requestedAt: now,
     acceptedAt: now,
+    arrivedAt: now,
     startedAt: null,
     completedAt: null,
     cancelledAt: null,
@@ -210,6 +211,7 @@ type DriverActions = {
     reason: "REJECTED" | "EXPIRED",
   ): Promise<void>;
   startRide(userId: string, rideId: string): Promise<unknown>;
+  arriveRide(userId: string, rideId: string): Promise<unknown>;
   completeRide(
     userId: string,
     rideId: string,
@@ -577,6 +579,65 @@ describe("RidesService driver actions", () => {
     });
   });
 
+  describe("arriveRide", () => {
+    it("marks an accepted ride as arrived", async () => {
+      const { tx, service } = createService();
+      tx.driver.findUnique.mockResolvedValue(driverRow());
+      tx.ride.findUnique.mockResolvedValue(
+        rideRow({ status: "ACCEPTED", arrivedAt: null }),
+      );
+      tx.ride.updateMany.mockResolvedValue({ count: 1 });
+      tx.ride.findUniqueOrThrow.mockResolvedValue(rideRow({ arrivedAt: now }));
+
+      const result = await driverActions(service).arriveRide(
+        "user-1",
+        "ride-1",
+      );
+
+      expect(result).toMatchObject({ arrivedAt: now.toISOString() });
+      expect(tx.ride.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: "ride-1",
+          driverId: "driver-1",
+          status: "ACCEPTED",
+          arrivedAt: null,
+        },
+        data: { arrivedAt: expect.any(Date) },
+      });
+    });
+
+    it("is idempotent when already arrived", async () => {
+      const { tx, service } = createService();
+      tx.driver.findUnique.mockResolvedValue(driverRow());
+      tx.ride.findUnique.mockResolvedValue(
+        rideRow({ status: "ACCEPTED", arrivedAt: now }),
+      );
+      tx.ride.findUniqueOrThrow.mockResolvedValue(rideRow({ arrivedAt: now }));
+
+      await driverActions(service).arriveRide("user-1", "ride-1");
+
+      expect(tx.ride.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("rejects arrival for a ride assigned to another driver", async () => {
+      const { tx, service } = createService();
+      tx.driver.findUnique.mockResolvedValue(driverRow());
+      tx.ride.findUnique.mockResolvedValue(
+        rideRow({
+          status: "ACCEPTED",
+          driverId: "driver-2",
+          arrivedAt: null,
+        }),
+      );
+
+      await expectDomainError(
+        driverActions(service).arriveRide("user-1", "ride-1"),
+        "INVALID_RIDE_STATUS",
+      );
+      expect(tx.ride.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
   describe("startRide", () => {
     it("starts an accepted ride assigned to the caller", async () => {
       const { tx, service } = createService();
@@ -604,12 +665,27 @@ describe("RidesService driver actions", () => {
           id: "ride-1",
           driverId: "driver-1",
           status: "ACCEPTED",
+          arrivedAt: { not: null },
         },
         data: expect.objectContaining({
           status: "IN_PROGRESS",
           startedAt: expect.any(Date),
         }),
       });
+    });
+
+    it("requires arrival before starting", async () => {
+      const { tx, service } = createService();
+      tx.driver.findUnique.mockResolvedValue(driverRow());
+      tx.ride.findUnique.mockResolvedValue(
+        rideRow({ status: "ACCEPTED", arrivedAt: null }),
+      );
+
+      await expectDomainError(
+        driverActions(service).startRide("user-1", "ride-1"),
+        "ARRIVAL_REQUIRED",
+      );
+      expect(tx.ride.updateMany).not.toHaveBeenCalled();
     });
 
     it("rejects a ride that has not been accepted", async () => {

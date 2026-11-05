@@ -98,6 +98,16 @@ export class RidesController {
     return this.ridesService.acceptRide(user.id, rideId, dto.expectedFare);
   }
 
+  @Post(":rideId/arrive")
+  @HttpCode(HttpStatus.OK)
+  @Roles("DRIVER")
+  arriveRide(
+    @CurrentUser() user: AuthUser,
+    @Param("rideId", new ParseUUIDPipe()) rideId: string,
+  ): Promise<Ride> {
+    return this.ridesService.arriveRide(user.id, rideId);
+  }
+
   @Post(":rideId/start")
   @HttpCode(HttpStatus.OK)
   @Roles("DRIVER")
