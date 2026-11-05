@@ -140,6 +140,9 @@ function createPrismaMock() {
       findMany: jest.fn(),
       count: jest.fn(),
     },
+    rideOffer: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
     payment: {
       findMany: jest.fn(),
     },
@@ -383,6 +386,132 @@ describe("DriversService", () => {
         result.data[1].distanceToPickupKm,
       );
       expect(result.meta.total).toBe(2);
+    });
+
+    it("hides a ride this driver was shown at the current fare", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({
+          isOnline: true,
+          isAvailable: true,
+          vehicle: vehicleRow(),
+        }),
+      );
+      prisma.ride.findMany.mockResolvedValue([
+        rideRow({
+          id: "ride-same",
+          status: "REQUESTED",
+          driverId: null,
+        }),
+      ]);
+      prisma.rideOffer.findMany.mockResolvedValue([
+        { rideId: "ride-same", fareAtOffer: new Prisma.Decimal("96.00") },
+      ]);
+
+      const result = await service.getRideRequests("user-1", {
+        latitude: 30,
+        longitude: 31,
+        radiusKm: 5,
+        limit: 20,
+      });
+
+      expect(result.data).toEqual([]);
+    });
+
+    it("shows the ride again when the rider changes the fare", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({
+          isOnline: true,
+          isAvailable: true,
+          vehicle: vehicleRow(),
+        }),
+      );
+      prisma.ride.findMany.mockResolvedValue([
+        rideRow({
+          id: "ride-same",
+          status: "REQUESTED",
+          driverId: null,
+          estimatedFare: new Prisma.Decimal("120.00"),
+        }),
+      ]);
+      prisma.rideOffer.findMany.mockResolvedValue([
+        { rideId: "ride-same", fareAtOffer: new Prisma.Decimal("96.00") },
+      ]);
+
+      const result = await service.getRideRequests("user-1", {
+        latitude: 30,
+        longitude: 31,
+        radiusKm: 5,
+        limit: 20,
+      });
+
+      expect(result.data[0].rideId).toBe("ride-same");
+    });
+
+    it("applies suppression before the result limit", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({
+          isOnline: true,
+          isAvailable: true,
+          vehicle: vehicleRow(),
+        }),
+      );
+      prisma.ride.findMany.mockResolvedValue([
+        rideRow({
+          id: "ride-hidden",
+          status: "REQUESTED",
+          driverId: null,
+          pickupLatitude: new Prisma.Decimal("30.00500000"),
+        }),
+        rideRow({
+          id: "ride-visible",
+          status: "REQUESTED",
+          driverId: null,
+          pickupLatitude: new Prisma.Decimal("30.01000000"),
+        }),
+      ]);
+      prisma.rideOffer.findMany.mockResolvedValue([
+        { rideId: "ride-hidden", fareAtOffer: new Prisma.Decimal("96.00") },
+      ]);
+
+      const result = await service.getRideRequests("user-1", {
+        latitude: 30,
+        longitude: 31,
+        radiusKm: 5,
+        limit: 1,
+      });
+
+      expect(result.data.map((ride) => ride.rideId)).toEqual(["ride-visible"]);
+    });
+
+    it("does not hide a ride suppressed for another driver", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({
+          isOnline: true,
+          isAvailable: true,
+          vehicle: vehicleRow(),
+        }),
+      );
+      prisma.ride.findMany.mockResolvedValue([
+        rideRow({
+          id: "ride-other",
+          status: "REQUESTED",
+          driverId: null,
+        }),
+      ]);
+      prisma.rideOffer.findMany.mockResolvedValue([]);
+
+      const result = await service.getRideRequests("user-1", {
+        latitude: 30,
+        longitude: 31,
+        radiusKm: 5,
+        limit: 20,
+      });
+
+      expect(result.data[0].rideId).toBe("ride-other");
     });
 
     it("refuses when the driver is not available", async () => {

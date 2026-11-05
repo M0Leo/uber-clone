@@ -263,7 +263,26 @@ export class DriversService {
       orderBy: { requestedAt: "asc" },
     });
 
-    const nearby = rides
+    const offerRows =
+      rides.length === 0
+        ? []
+        : await this.prisma.rideOffer.findMany({
+            where: {
+              driverId: driver.id,
+              rideId: { in: rides.map((ride) => ride.id) },
+            },
+            select: { rideId: true, fareAtOffer: true },
+          });
+    const offersByRide = new Map(
+      offerRows.map((offer) => [offer.rideId, offer.fareAtOffer]),
+    );
+    const visibleRides = rides.filter((ride) => {
+      const offeredFare = offersByRide.get(ride.id);
+
+      return !offeredFare || !offeredFare.equals(ride.estimatedFare);
+    });
+
+    const nearby = visibleRides
       .map((ride) => ({
         ride,
         distanceKm: haversineKm(
