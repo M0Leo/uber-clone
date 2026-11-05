@@ -6,9 +6,11 @@ info:
     Complete API contract for the Uber Clone NestJS API.
 
     - **Implemented:** authentication, profile management, the driver workspace
-      (D1-D11), vehicle management (V1-V4), and rider booking (R1-R3).
-    - **Planned:** the remaining ride lifecycle and ratings (R4-R12), payments
-      (P1-P7), and administration (AD1-AD16).
+      (D1-D11), vehicle management (V1-V4), rider booking (R1-R3), per-driver
+      offers (R14-R15), and the driver accept/arrive/start/complete lifecycle
+      with rider live-location polling (R6-R9, R13, R16-R17).
+    - **Planned:** ride history/details, ETA tracking, and ratings (R4-R5,
+      R10-R12), payments (P1-P7), and administration (AD1-AD16).
 
     Operations are marked with `x-implementation-status` and, where applicable,
     `x-endpoint-id` from `docs/API.md`. All protected operations use
@@ -1053,6 +1055,77 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /rides/{rideId}/offer:
+    post:
+      tags:
+        - Rides
+      summary: Open a ride offer window (R14)
+      description: |
+        Opens or reuses a 15-second per-driver offer window for an open ride.
+        The request has no body. Reopening at the same fare returns the active
+        window unchanged. Changing the rider fare resets the window with a new
+        deadline. A resolved window at the same fare returns
+        `409 RIDE_OFFER_UNAVAILABLE`; the ride is not shown again unless the
+        fare changes.
+      operationId: openRideOffer
+      x-endpoint-id: R14
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      responses:
+        '200':
+          description: Offer window for the driver.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RideOfferWindow'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /rides/{rideId}/decline:
+    post:
+      tags:
+        - Rides
+      summary: Decline a ride offer (R15)
+      description: |
+        Stores a `REJECTED` or `EXPIRED` resolution for the caller's current
+        offer. Works while offline and does not change ride or driver
+        availability. Already-resolved and outdated-fare offers are a no-op.
+      operationId: declineRideOffer
+      x-endpoint-id: R15
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeclineRideOfferRequest'
+      responses:
+        '200':
+          description: Offer resolution recorded (or no-op).
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /rides/{rideId}/accept:
     post:
       tags:
@@ -1061,13 +1134,21 @@ paths:
       description: |
         Claims an open ride atomically. The driver must be online, available,
         and have an approved vehicle, and must not already have an active ride.
-        A lost race returns `409 RIDE_NOT_AVAILABLE`.
+        When an offer row exists, `expectedFare` is required and must match the
+        offer and the current ride fare; the offer must be unresolved and
+        unexpired. A lost race returns `409 RIDE_NOT_AVAILABLE`.
       operationId: acceptRide
       x-endpoint-id: R6
       x-implementation-status: implemented
       x-required-role: DRIVER
       parameters:
         - $ref: '#/components/parameters/RideId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcceptRideRequest'
       responses:
         '200':
           description: Ride accepted.
@@ -1086,12 +1167,80 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /rides/{rideId}/arrive:
+    post:
+      tags:
+        - Rides
+      summary: Mark arrival at pickup (R16)
+      description: |
+        Marks an accepted ride assigned to the caller as arrived at pickup.
+        The first call sets `arrivedAt`; repeated calls are idempotent.
+        `arrivedAt` is required before the ride can be started.
+      operationId: arriveRide
+      x-endpoint-id: R16
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      responses:
+        '200':
+          description: Ride marked as arrived.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ride'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /rides/{rideId}/driver-location:
+    get:
+      tags:
+        - Rides
+      summary: Poll the driver's live location (R17)
+      description: |
+        Returns the assigned driver's last published position for an
+        `ACCEPTED` or `IN_PROGRESS` ride owned by the caller. The rider web
+        view polls about every 5 seconds and treats an update older than 30
+        seconds as stale. `location` is null before the driver publishes a
+        position.
+      operationId: getRideDriverLocation
+      x-endpoint-id: R17
+      x-implementation-status: implemented
+      x-required-role: RIDER
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      responses:
+        '200':
+          description: 'Driver location or `{ "location": null }`.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverLocationResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /rides/{rideId}/start:
     post:
       tags:
         - Rides
       summary: Start a ride (R7)
-      description: Starts an accepted ride assigned to the caller.
+      description: |
+        Starts an accepted ride assigned to the caller. The driver must have
+        marked arrival first; otherwise the API returns `409 ARRIVAL_REQUIRED`.
       operationId: startRide
       x-endpoint-id: R7
       x-implementation-status: implemented
@@ -2543,6 +2692,42 @@ components:
           type: string
           format: date-time
 
+    DriverLocationResponse:
+      type: object
+      required:
+        - location
+      properties:
+        location:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/DriverLocation'
+
+    RideOfferWindow:
+      type: object
+      required:
+        - rideId
+        - fare
+        - shownAt
+        - expiresAt
+      properties:
+        rideId:
+          type: string
+          format: uuid
+        fare:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          description: Fare the driver saw when the window opened.
+          example: '96.00'
+        shownAt:
+          type: string
+          format: date-time
+          description: Start of the 15-second offer window.
+        expiresAt:
+          type: string
+          format: date-time
+          description: Deadline for accepting the offer.
+
     DriverProfile:
       type: object
       required:
@@ -2718,6 +2903,7 @@ components:
         - currency
         - requestedAt
         - acceptedAt
+        - arrivedAt
         - startedAt
         - completedAt
         - cancelledAt
@@ -2788,6 +2974,12 @@ components:
           type: string
           format: date-time
           nullable: true
+          example: null
+        arrivedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Set when the assigned driver marks arrival at pickup.
           example: null
         startedAt:
           type: string
@@ -3708,6 +3900,32 @@ components:
             Optional whole-EGP rider fare. Stored as the ride's `estimatedFare`.
             The suggested estimate is advisory and is not a floor.
           example: 96
+
+    AcceptRideRequest:
+      type: object
+      properties:
+        expectedFare:
+          type: number
+          format: double
+          minimum: 0
+          exclusiveMinimum: true
+          description: |
+            Fare displayed in the offer window. Required when an offer row
+            exists and must match both the offer fare and `Ride.estimatedFare`.
+          example: 96
+
+    DeclineRideOfferRequest:
+      type: object
+      required:
+        - reason
+      properties:
+        reason:
+          type: string
+          enum:
+            - REJECTED
+            - EXPIRED
+          description: Resolution to store for the caller's current offer.
+          example: REJECTED
 
     UpdateRideFareRequest:
       type: object

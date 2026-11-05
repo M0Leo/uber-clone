@@ -6,8 +6,9 @@ It has two parts:
 - **Implemented** — authentication, profile management, the driver workspace
   (profile, status, location, nearby requests, ride history, earnings, and
   ratings), vehicle registration/management, rider fare estimates, ride
-  requests, fare updates, cancellation, active-ride lookup, and the driver
-  accept/start/complete lifecycle, matching the code today.
+  requests, fare updates, cancellation, active-ride lookup, per-driver offers,
+  the driver accept/arrive/start/complete lifecycle, and rider polling of the
+  assigned driver's live location, matching the code today.
 - **Planned** — ride history/details and tracking, payments, ratings, and
   administration. These endpoints are the implementation backlog.
 
@@ -172,6 +173,13 @@ details:
 | `GET` | `/rides/active` | `RIDER`/`DRIVER` | Get the current active ride |
 | `PATCH` | `/rides/:rideId/fare` | `RIDER` | Update the offered fare while searching |
 | `POST` | `/rides/:rideId/cancel` | `RIDER` | Cancel an unstarted ride |
+| `POST` | `/rides/:rideId/offer` | `DRIVER` | Open a 15-second ride offer window |
+| `POST` | `/rides/:rideId/decline` | `DRIVER` | Decline or expire a ride offer |
+| `POST` | `/rides/:rideId/accept` | `DRIVER` | Accept a ride |
+| `POST` | `/rides/:rideId/arrive` | `DRIVER` | Mark arrival at pickup |
+| `POST` | `/rides/:rideId/start` | `DRIVER` | Start the trip |
+| `POST` | `/rides/:rideId/complete` | `DRIVER` | Complete the trip and create payment |
+| `GET` | `/rides/:rideId/driver-location` | `RIDER` | Poll the assigned driver's live location |
 
 > "Public" routes still accept and ignore an access token. "Bearer" routes
 > require `Authorization: Bearer <accessToken>`.
@@ -459,6 +467,8 @@ erDiagram
   User ||--o| Driver : "has driver profile"
   User ||--o{ Ride : "requests as rider"
   Driver ||--o{ Ride : "fulfils"
+  Ride ||--o{ RideOffer : "offered to"
+  Driver ||--o{ RideOffer : "receives"
   User ||--o{ Payment : "pays as rider"
   Driver ||--o{ Payment : "earns"
   Ride ||--o{ Payment : "charged by"
@@ -493,6 +503,16 @@ erDiagram
     RideStatus status
     decimal estimatedFare
     decimal finalFare
+    datetime arrivedAt
+  }
+  RideOffer {
+    uuid id PK
+    uuid rideId FK
+    uuid driverId FK
+    decimal fareAtOffer
+    datetime shownAt
+    datetime expiresAt
+    RideOfferResolution resolution
   }
   Payment {
     uuid id PK
@@ -527,6 +547,7 @@ erDiagram
 | `PaymentMethod` | `CASH`, `STRIPE` |
 | `PaymentStatus` | `PENDING`, `PROCESSING`, `SUCCEEDED`, `FAILED`, `CANCELLED`, `REFUNDED`, `PARTIALLY_REFUNDED` |
 | `VehicleApprovalStatus` | `PENDING`, `APPROVED`, `REJECTED` |
+| `RideOfferResolution` | `ACCEPTED`, `REJECTED`, `EXPIRED` |
 
 ---
 
@@ -570,8 +591,8 @@ Driver-specific profile, one-to-one with `User`.
 | `currentLongitude` | `Decimal?` | `@db.Decimal(11, 8)` | Last known location |
 | `lastLocationUpdate` | `DateTime?` | Nullable | |
 
-Relations: `user User`, `rides Ride[]`, `payments Payment[]`,
-`ratings ratings[]`, `vehicle Vehicle?`.
+Relations: `user User`, `rides Ride[]`, `offers RideOffer[]`,
+`payments Payment[]`, `ratings ratings[]`, `vehicle Vehicle?`.
 
 ---
 
@@ -600,6 +621,7 @@ A trip requested by a rider and fulfilled by an optional driver.
 | `surgeMultiplier` | `Decimal` | `@default(1.00) @db.Decimal(3, 2)` | |
 | `requestedAt` | `DateTime` | `@default(now())` | |
 | `acceptedAt` | `DateTime?` | Nullable | |
+| `arrivedAt` | `DateTime?` | Nullable | Set when the driver marks arrival at pickup |
 | `startedAt` | `DateTime?` | Nullable | |
 | `cancelledAt` | `DateTime?` | Nullable | |
 | `cancellationReason` | `String?` | Nullable | |
@@ -608,8 +630,38 @@ A trip requested by a rider and fulfilled by an optional driver.
 | `createdAt` | `DateTime` | `@default(now())` | |
 | `updatedAt` | `DateTime` | `@updatedAt` | |
 
-Relations: `rider User`, `driver Driver?`, `payments Payment[]`,
-`ratings ratings[]`.
+Relations: `rider User`, `driver Driver?`, `offers RideOffer[]`,
+`payments Payment[]`, `ratings ratings[]`.
+
+---
+
+### `RideOffer`
+
+A per-driver offer window for an open ride. The schema enforces one row per
+`(rideId, driverId)`.
+
+| Field | Prisma type | Constraints / default | Notes |
+| --- | --- | --- | --- |
+| `id` | `String` | `@id @default(uuid()) @db.Uuid` | Primary key |
+| `rideId` | `String` | `@db.Uuid` | FK → `Ride.id` |
+| `driverId` | `String` | `@db.Uuid` | FK → `Driver.id` |
+| `fareAtOffer` | `Decimal` | `@db.Decimal(10, 2)` | Fare shown to the driver |
+| `shownAt` | `DateTime` | `@default(now())` | Start of the offer window |
+| `expiresAt` | `DateTime` | Required | 15 seconds after `shownAt` |
+| `resolution` | `RideOfferResolution?` | Nullable | `ACCEPTED`, `REJECTED`, or `EXPIRED` |
+| `resolvedAt` | `DateTime?` | Nullable | When the offer was resolved |
+
+Relations: `ride Ride`, `driver Driver`.
+
+Unique key: `@@unique([rideId, driverId])`. Indexes: `(driverId, rideId)` and
+`rideId`.
+
+The API compares `fareAtOffer` with `Ride.estimatedFare`. If the rider changes
+the fare, the row is reset to the new fare with a fresh `shownAt`, `expiresAt`,
+`resolution = null`, and `resolvedAt = null`, so the driver can be offered the
+ride again. A declined or expired offer at the same fare is not shown again;
+`POST /rides/:rideId/offer` returns `409 RIDE_OFFER_UNAVAILABLE`. Accepting a
+ride marks the current offer `ACCEPTED`.
 
 ---
 
@@ -750,6 +802,11 @@ envelope (existing endpoints do not emit it yet):
 | `RIDE_NOT_FOUND` | 404 | Ride does not exist or is not owned by the caller |
 | `RIDE_ALREADY_ACTIVE` | 409 | Rider already has a non-terminal ride |
 | `RIDE_NOT_AVAILABLE` | 409 | Ride was already accepted/cancelled |
+| `RIDE_OFFER_EXPIRED` | 409 | The 15-second acceptance window elapsed |
+| `RIDE_OFFER_UNAVAILABLE` | 409 | The offer was already resolved and cannot be re-offered at the same fare |
+| `RIDE_OFFER_CHANGED` | 409 | `expectedFare` does not match the current offer |
+| `RIDE_OFFER_NOT_FOUND` | 404 | No offer row exists for this driver and ride |
+| `ARRIVAL_REQUIRED` | 409 | Driver must mark arrival before starting |
 | `INVALID_RIDE_STATUS` | 409 | Transition not allowed from the current status |
 | `RIDE_NOT_ACTIVE` | 409 | Tracking requested for a terminal ride |
 | `PAYMENT_NOT_PAYABLE` | 409 | Payment is missing, already settled, or wrong method |
@@ -855,6 +912,7 @@ type Ride = {
   currency: string;               // requires Ride.currency
   requestedAt: string;
   acceptedAt: string | null;
+  arrivedAt: string | null;
   startedAt: string | null;
   completedAt: string | null;     // requires Ride.completedAt
   cancelledAt: string | null;
@@ -866,6 +924,21 @@ type Ride = {
   payment: Payment | null;
   createdAt: string;
   updatedAt: string;
+};
+
+type RideOfferWindow = {
+  rideId: string;
+  fare: string;
+  shownAt: string;
+  expiresAt: string;
+};
+
+type DriverLocationResponse = {
+  location: {
+    latitude: number;
+    longitude: number;
+    updatedAt: string;
+  } | null;
 };
 
 type Payment = {
@@ -941,6 +1014,10 @@ type Rating = {
 | R8 | `POST` | `/rides/:rideId/complete` | `DRIVER` | Complete the trip and create payment |
 | R9 | `POST` | `/rides/:rideId/cancel` | `RIDER` | Cancel an unstarted ride |
 | R13 | `PATCH` | `/rides/:rideId/fare` | `RIDER` | Update the offered fare |
+| R14 | `POST` | `/rides/:rideId/offer` | `DRIVER` | Open or reuse a 15-second offer window |
+| R15 | `POST` | `/rides/:rideId/decline` | `DRIVER` | Decline or expire a ride offer |
+| R16 | `POST` | `/rides/:rideId/arrive` | `DRIVER` | Mark arrival at pickup |
+| R17 | `GET` | `/rides/:rideId/driver-location` | `RIDER` | Poll the assigned driver's live location |
 
 #### Planned
 
@@ -1442,21 +1519,35 @@ to them. Admins use `GET /admin/rides` instead.
 
 Claim an open ride.
 
+**Request body** (optional)
+
+| Field | Type | Required | Rules |
+| --- | --- | --- | --- |
+| `expectedFare` | number | Conditional | Positive fare the driver saw; must match the current offer |
+
+Send `expectedFare` when accepting from an offer window. If an offer row
+exists, omitting it or sending a different fare returns
+`409 RIDE_OFFER_CHANGED`. Legacy accepts without an offer row may omit it.
+
 **Rules**
 
 - Driver must be online, available, and have an `APPROVED` vehicle.
 - Driver must not already have an active ride.
 - Ride must be `REQUESTED` and unassigned.
+- When an offer row exists, it must be unresolved, unexpired, and match both
+  `RideOffer.fareAtOffer` and the current `Ride.estimatedFare`.
 - The transition is atomic. If another driver wins the race, return
   `409 RIDE_NOT_AVAILABLE`.
 
 **Side effects:** sets `driverId`, `acceptedAt`, status `ACCEPTED`, and
-`driver.isAvailable = false`.
+`driver.isAvailable = false`. A matching `RideOffer` is marked `ACCEPTED`.
 
 **Response — `200 OK`** — `Ride`.
 
 **Errors:** `404 DRIVER_PROFILE_NOT_FOUND`, `404 RIDE_NOT_FOUND`,
-`409 DRIVER_NOT_AVAILABLE`, `409 RIDE_NOT_AVAILABLE`.
+`409 DRIVER_NOT_AVAILABLE`, `409 RIDE_NOT_AVAILABLE`,
+`409 RIDE_OFFER_CHANGED`, `409 RIDE_OFFER_UNAVAILABLE`,
+`409 RIDE_OFFER_EXPIRED`.
 
 ---
 
@@ -1466,14 +1557,16 @@ Claim an open ride.
 
 Start the trip.
 
-**Rules:** ride must be `ACCEPTED` and assigned to the caller.
+**Rules:** ride must be `ACCEPTED` and assigned to the caller. The driver must
+have marked arrival at pickup first; otherwise the API returns
+`409 ARRIVAL_REQUIRED`.
 
-**Side effects:** status `IN_PROGRESS`, `startedAt` set.
+**Side effects:** status `IN_PROGRESS`, `startedAt` set. `arrivedAt` is retained.
 
 **Response — `200 OK`** — `Ride`.
 
 **Errors:** `404 DRIVER_PROFILE_NOT_FOUND`, `404 RIDE_NOT_FOUND`,
-`409 INVALID_RIDE_STATUS`.
+`409 ARRIVAL_REQUIRED`, `409 INVALID_RIDE_STATUS`.
 
 ---
 
@@ -1563,6 +1656,120 @@ The rider can use −/+ one-EGP steps in the web client or submit a typed amount
 
 **Errors:** `404 RIDE_NOT_FOUND` when the ride is not owned by the caller;
 `409 INVALID_RIDE_STATUS` when the fare is locked.
+
+---
+
+#### R14 — `POST /rides/:rideId/offer`
+
+**Role:** `DRIVER` · **Status:** Implemented
+
+Open or reuse a 15-second offer window for an open ride. The request has no
+body. Ride details (pickup, dropoff, distance, and duration) come from the
+nearby-requests list; this endpoint returns the deadline and the fare the
+driver is accepting.
+
+**Rules**
+
+- Driver must be online, available, and have an `APPROVED` vehicle.
+- Ride must be `REQUESTED` and unassigned.
+- A per-driver advisory lock serializes offer opens across API instances.
+- Reopening the same fare returns the existing window unchanged.
+- A fare change resets the existing row to the new fare with a fresh
+  `shownAt` and `expiresAt`, clearing any prior resolution.
+- A resolved row at the same fare returns `409 RIDE_OFFER_UNAVAILABLE`; the
+  ride is not offered to that driver again unless the fare changes.
+- An unresolved but expired window is returned unchanged so the client can see
+  the deadline; accepting it returns `409 RIDE_OFFER_EXPIRED`.
+- The window is 15 seconds from `shownAt`.
+
+**Response — `200 OK`**
+
+```json
+{
+  "rideId": "…",
+  "fare": "96.00",
+  "shownAt": "2026-11-05T10:18:00.000Z",
+  "expiresAt": "2026-11-05T10:18:15.000Z"
+}
+```
+
+**Errors:** `404 DRIVER_PROFILE_NOT_FOUND`, `404 RIDE_NOT_FOUND`,
+`409 DRIVER_NOT_AVAILABLE`, `409 RIDE_NOT_AVAILABLE`,
+`409 RIDE_OFFER_UNAVAILABLE`.
+
+---
+
+#### R15 — `POST /rides/:rideId/decline`
+
+**Role:** `DRIVER` · **Status:** Implemented
+
+Decline an offer, or record that its window expired. Works while the driver is
+offline and does not change driver or ride availability.
+
+**Request body**
+
+| Field | Type | Required | Rules |
+| --- | --- | --- | --- |
+| `reason` | `"REJECTED" \| "EXPIRED"` | Yes | Resolution to store |
+
+**Rules**
+
+- The caller must have a driver profile and an existing offer row for the ride.
+- If the offer is already resolved or its `fareAtOffer` no longer matches the
+  current fare, the request is a no-op.
+- A current offer is marked with the supplied resolution and `resolvedAt`.
+- The ride stays `REQUESTED` and remains available to other drivers.
+
+**Response — `200 OK`** — empty body.
+
+**Errors:** `400 VALIDATION_FAILED`, `404 DRIVER_PROFILE_NOT_FOUND`,
+`404 RIDE_NOT_FOUND`, `404 RIDE_OFFER_NOT_FOUND`.
+
+---
+
+#### R16 — `POST /rides/:rideId/arrive`
+
+**Role:** Assigned `DRIVER` · **Status:** Implemented
+
+Mark the driver as arrived at pickup. The request has no body.
+
+**Rules**
+
+- Ride must be `ACCEPTED` and assigned to the caller.
+- The first call sets `arrivedAt`; repeated calls return the ride unchanged.
+- `arrivedAt` is required before R7 can start the trip.
+
+**Response — `200 OK`** — `Ride`.
+
+**Errors:** `404 DRIVER_PROFILE_NOT_FOUND`, `404 RIDE_NOT_FOUND`,
+`409 INVALID_RIDE_STATUS`.
+
+---
+
+#### R17 — `GET /rides/:rideId/driver-location`
+
+**Role:** Rider owner · **Status:** Implemented
+
+Poll the assigned driver's last published position while the ride is
+`ACCEPTED` or `IN_PROGRESS`. The web rider view polls about every 5 seconds.
+
+**Response — `200 OK`**
+
+```json
+{
+  "location": {
+    "latitude": 30.0512,
+    "longitude": 31.2411,
+    "updatedAt": "2026-11-05T10:25:00.000Z"
+  }
+}
+```
+
+`location` is `null` when the driver has no published position yet. A client
+can show a stale warning when `updatedAt` is older than 30 seconds.
+
+**Errors:** `404 RIDE_NOT_FOUND` when the ride is not owned by the caller, is
+still `REQUESTED`, or is terminal.
 
 ---
 
@@ -2011,10 +2218,12 @@ the refunded portion of those payments.
 ```mermaid
 stateDiagram-v2
   [*] --> REQUESTED: R2 create
+  REQUESTED --> REQUESTED: R14 offer window / R15 decline
   REQUESTED --> ACCEPTED: R6 driver accepts
   REQUESTED --> CANCELLED: R9 rider/admin cancels
   REQUESTED --> CANCELLED: expiry (NO_DRIVER_FOUND)
-  ACCEPTED --> IN_PROGRESS: R7 driver starts
+  ACCEPTED --> ACCEPTED: R16 driver arrives
+  ACCEPTED --> IN_PROGRESS: R7 driver starts (arrival required)
   ACCEPTED --> REQUESTED: R9 driver releases (re-dispatch)
   ACCEPTED --> CANCELLED: R9 rider/admin cancels
   IN_PROGRESS --> COMPLETED: R8 driver completes
@@ -2047,8 +2256,11 @@ stateDiagram-v2
 
 | Event | Side effects |
 | --- | --- |
-| R6 accept | `Ride.driverId`, `acceptedAt`; `Driver.isAvailable = false` |
-| R7 start | `startedAt`; no driver state change |
+| R14 offer | Upsert `RideOffer` for `(rideId, driverId)`; no ride or driver state change |
+| R15 decline/expire | Set `RideOffer.resolution`/`resolvedAt` when current; no availability change |
+| R6 accept | `Ride.driverId`, `acceptedAt`; `Driver.isAvailable = false`; matching offer `ACCEPTED` |
+| R16 arrive | Set `Ride.arrivedAt` once; no driver state change |
+| R7 start | `startedAt`; requires `arrivedAt`; no driver state change |
 | R8 complete | `actualDistance`, `actualDuration`, `finalFare`, `completedAt`; `Driver.totalRides += 1`; `Driver.isAvailable = Driver.isOnline`; create `Payment` |
 | R9 cancel/release | `cancelledAt`/`cancellationReason` or re-dispatch; `Driver.isAvailable = Driver.isOnline` |
 | R11 rating | Insert `ratings`; recompute `Driver.rating`; mirror `Ride.rating`/`feedback` |
@@ -2073,8 +2285,8 @@ Live ride updates should not depend on polling. Planned WebSocket namespace:
 | Server → client | `ride:payment` | `{ rideId, paymentId, status }` |
 | Server → client | `driver:status` | `{ driverId, isOnline, isAvailable }` |
 
-If sockets are out of scope for the first release, R3 and R10 provide polling
-fallbacks.
+If sockets are out of scope for the first release, R3 and R17 provide polling
+fallbacks. R10 adds combined tracking/ETA once implemented.
 
 ---
 
@@ -2083,7 +2295,10 @@ fallbacks.
 The driver support migration (`20261101000000_add_driver_support`) implements
 `Ride.completedAt`, `Ride.paymentMethod`, `Ride.currency`, `ratings.createdAt`,
 the `ratings (rideId, riderId)` and `Payment.rideId` unique keys, and a
-bounding-box B-tree index on ride pickup coordinates. PostGIS is still
+bounding-box B-tree index on ride pickup coordinates. The driver offer
+migration (`20261105000000_add_driver_offers_and_arrival`) adds
+`Ride.arrivedAt`, `RideOffer`, `RideOfferResolution`, the
+`(rideId, driverId)` unique key, and the supporting indexes. PostGIS is still
 recommended for nearby search at scale.
 
 These are the remaining gaps between the current Prisma schema and the target
@@ -2099,7 +2314,6 @@ it; "Recommended" means the API works but data integrity or reporting suffers.
 | `Ride.cancellationFee Decimal?` | Supports cancellation fees if the policy includes them | R9 | Recommended |
 | `RideEvent` / status-history table | Audit re-dispatch, force-cancel, and state changes | R9, AD12 | Recommended |
 | `StripeWebhookEvent` (`id`, `type`, `processedAt`) | Idempotent webhook processing by Stripe event id | P7 | Recommended |
-| `RideOffer` / declined-driver tracking | Avoid re-offering a ride to a driver who declined | D6, realtime | Recommended |
 | `PasswordResetToken`, `EmailVerificationToken` | Password reset and verified email are not modeled | Deferred auth endpoints | Deferred |
 | `DriverPayout`, `LedgerEntry` | Driver payouts and settlement are out of scope for now | Deferred | Deferred |
 | `User.deletedAt` / `isActive` | Soft-delete/deactivate accounts instead of destroying ride history | Deferred admin | Deferred |
@@ -2138,12 +2352,12 @@ implementation. The current document makes the assumption noted in each row.
 | User / auth | `User` | 7 — `/auth/*` | — |
 | Driver | `Driver` | 11 — D1–D11 | — |
 | Vehicle | `Vehicle` | 4 — V1–V4 | — |
-| Ride | `Ride` | 3 — R1–R3 | 9 — R4–R12 |
+| Ride | `Ride`, `RideOffer` | 12 — R1–R3, R6–R9, R13–R17 | 5 — R4, R5, R10–R12 |
 | Payment | `Payment` | No | 7 — P1–P7 |
 | Rating | `ratings` | D9, D11 | R11, R12 |
 | Admin | all | No | 16 — AD1–AD16 |
 
-**26 endpoints are implemented and 32 are planned.**
+**35 endpoints are implemented and 28 are planned.**
 
 Supporting pieces that already exist for future routes:
 
