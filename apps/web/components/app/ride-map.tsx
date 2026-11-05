@@ -36,6 +36,7 @@ interface RideMapProps {
   pickup?: Place | null
   dropoff?: Place | null
   route?: RouteGeometry | null
+  driverLocation?: MapCoordinates | null
   activeTarget?: MapTarget
   onActiveTargetChange?: (target: MapTarget) => void
   onMapClick?: (coordinates: MapCoordinates) => void
@@ -54,7 +55,7 @@ function createMarkerElement(className: string, label: string): HTMLDivElement {
 
 function fitMapToCoordinates(
   map: MapLibreMap,
-  coordinates: [number, number][],
+  coordinates: [number, number][]
 ): void {
   const first = coordinates[0]
 
@@ -84,6 +85,7 @@ export function RideMap({
   pickup = null,
   dropoff = null,
   route = null,
+  driverLocation = null,
   activeTarget = "pickup",
   onActiveTargetChange,
   onMapClick,
@@ -93,6 +95,8 @@ export function RideMap({
   const mapInstance = useRef<MapLibreMap | null>(null)
   const pickupMarker = useRef<Marker | null>(null)
   const dropoffMarker = useRef<Marker | null>(null)
+  const driverMarker = useRef<Marker | null>(null)
+  const hasCenteredOnDriver = useRef(false)
   const onMapClickRef = useRef(onMapClick)
   const latestPlaces = useRef({ pickup, dropoff })
   const latestRoute = useRef(route)
@@ -104,8 +108,9 @@ export function RideMap({
   const styleUrl = resolvedTheme === "dark" ? DARK_STYLE : LIGHT_STYLE
   const currentStyle = useRef(styleUrl)
   const pickupKey = pickup ? `${pickup.latitude},${pickup.longitude}` : ""
-  const dropoffKey = dropoff
-    ? `${dropoff.latitude},${dropoff.longitude}`
+  const dropoffKey = dropoff ? `${dropoff.latitude},${dropoff.longitude}` : ""
+  const driverKey = driverLocation
+    ? `${driverLocation.latitude},${driverLocation.longitude}`
     : ""
   const firstRoutePoint = route?.coordinates[0]
   const lastRoutePoint = route?.coordinates[route.coordinates.length - 1]
@@ -131,8 +136,8 @@ export function RideMap({
     setWorkerUrl(
       new URL(
         "maplibre-gl/dist/maplibre-gl-worker.mjs",
-        import.meta.url,
-      ).toString(),
+        import.meta.url
+      ).toString()
     )
 
     let map: MapLibreMap
@@ -156,7 +161,7 @@ export function RideMap({
         trackUserLocation: true,
         showAccuracyCircle: false,
       }),
-      "bottom-right",
+      "bottom-right"
     )
 
     let loadTimeout: number | undefined
@@ -249,9 +254,7 @@ export function RideMap({
           geometry: route,
         }
       : EMPTY_ROUTE
-    const existing = map.getSource(ROUTE_SOURCE_ID) as
-      | GeoJSONSource
-      | undefined
+    const existing = map.getSource(ROUTE_SOURCE_ID) as GeoJSONSource | undefined
 
     if (existing) {
       existing.setData(routeData)
@@ -312,7 +315,7 @@ export function RideMap({
     if (currentPickup) {
       const element = createMarkerElement(
         "size-4 rounded-full border-2 border-background bg-signal shadow-md",
-        "Pickup",
+        "Pickup"
       )
 
       pickupMarker.current = new Marker({ element })
@@ -323,7 +326,7 @@ export function RideMap({
     if (currentDropoff) {
       const element = createMarkerElement(
         "size-4 rounded-full border-2 border-background bg-foreground shadow-md",
-        "Destination",
+        "Destination"
       )
 
       dropoffMarker.current = new Marker({ element })
@@ -338,6 +341,50 @@ export function RideMap({
       dropoffMarker.current = null
     }
   }, [dropoffKey, isReady, pickupKey])
+
+  useEffect(() => {
+    if (!isReady) return
+
+    const map = mapInstance.current
+
+    if (!map) return
+
+    if (!driverLocation) {
+      driverMarker.current?.remove()
+      driverMarker.current = null
+      return
+    }
+
+    if (!driverMarker.current) {
+      const element = createMarkerElement(
+        "size-4 rounded-full border-2 border-background bg-[#0b0b0b] shadow-md ring-2 ring-signal/40",
+        "Driver location"
+      )
+
+      driverMarker.current = new Marker({ element }).addTo(map)
+    }
+
+    driverMarker.current.setLngLat([
+      driverLocation.longitude,
+      driverLocation.latitude,
+    ])
+  }, [driverKey, driverLocation, isReady])
+
+  useEffect(() => {
+    if (!isReady || !driverLocation || hasCenteredOnDriver.current) return
+
+    const currentPickup = latestPlaces.current.pickup
+    const currentDropoff = latestPlaces.current.dropoff
+
+    if (currentPickup || currentDropoff) return
+
+    mapInstance.current?.easeTo({
+      center: [driverLocation.longitude, driverLocation.latitude],
+      zoom: 14,
+      duration: 600,
+    })
+    hasCenteredOnDriver.current = true
+  }, [driverKey, driverLocation, isReady])
 
   useEffect(() => {
     if (!isReady) return
@@ -386,7 +433,7 @@ export function RideMap({
                   "rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
                   activeTarget === target
                     ? "bg-foreground text-background shadow-sm"
-                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
                 )}
               >
                 {target === "pickup" ? "Pickup" : "Destination"}
