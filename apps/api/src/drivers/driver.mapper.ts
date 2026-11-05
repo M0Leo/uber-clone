@@ -93,6 +93,7 @@ export function mapRide(ride: DriverRideRow): Ride {
     currency: ride.currency,
     requestedAt: ride.requestedAt.toISOString(),
     acceptedAt: ride.acceptedAt?.toISOString() ?? null,
+    arrivedAt: ride.arrivedAt?.toISOString() ?? null,
     startedAt: ride.startedAt?.toISOString() ?? null,
     completedAt: ride.completedAt?.toISOString() ?? null,
     cancelledAt: ride.cancelledAt?.toISOString() ?? null,

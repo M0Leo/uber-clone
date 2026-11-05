@@ -27,6 +27,12 @@ enum PaymentMethod {
   STRIPE
 }
 
+enum RideOfferResolution {
+  ACCEPTED
+  REJECTED
+  EXPIRED
+}
+
 enum PaymentStatus {
   PENDING
   PROCESSING
@@ -68,8 +74,9 @@ model Driver {
   currentLongitude   Decimal?  @db.Decimal(11, 8)
   lastLocationUpdate DateTime?
 
-  user     User      @relation(fields: [userId], references: [id])
+  user     User        @relation(fields: [userId], references: [id])
   rides    Ride[]
+  offers   RideOffer[]
   payments Payment[]
   ratings  ratings[]
   vehicle  Vehicle?
@@ -102,6 +109,7 @@ model Ride {
 
   requestedAt        DateTime  @default(now())
   acceptedAt         DateTime?
+  arrivedAt          DateTime?
   startedAt          DateTime?
   completedAt        DateTime?
   cancelledAt        DateTime?
@@ -113,13 +121,32 @@ model Ride {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  rider    User      @relation(fields: [riderId], references: [id])
-  driver   Driver?   @relation(fields: [driverId], references: [id])
+  rider    User        @relation(fields: [riderId], references: [id])
+  driver   Driver?     @relation(fields: [driverId], references: [id])
+  offers   RideOffer[]
   payments Payment[]
   ratings  ratings[]
 
   @@index([status, pickupLatitude, pickupLongitude])
   @@index([driverId, status])
+}
+
+model RideOffer {
+  id          String               @id @default(uuid()) @db.Uuid
+  rideId      String               @db.Uuid
+  driverId    String               @db.Uuid
+  fareAtOffer Decimal              @db.Decimal(10, 2)
+  shownAt     DateTime             @default(now())
+  expiresAt   DateTime
+  resolution  RideOfferResolution?
+  resolvedAt  DateTime?
+
+  ride   Ride   @relation(fields: [rideId], references: [id])
+  driver Driver @relation(fields: [driverId], references: [id])
+
+  @@unique([rideId, driverId])
+  @@index([driverId, rideId])
+  @@index([rideId])
 }
 
 model Payment {

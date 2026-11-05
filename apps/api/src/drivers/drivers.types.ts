@@ -103,6 +103,7 @@ export interface Ride {
   currency: string;
   requestedAt: string;
   acceptedAt: string | null;
+  arrivedAt: string | null;
   startedAt: string | null;
   completedAt: string | null;
   cancelledAt: string | null;

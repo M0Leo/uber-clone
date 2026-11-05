@@ -79,6 +79,7 @@ function rideRow(overrides: Record<string, unknown> = {}) {
     surgeMultiplier: new Prisma.Decimal("1.00"),
     requestedAt: now,
     acceptedAt: now,
+    arrivedAt: now,
     startedAt: now,
     completedAt: now,
     cancelledAt: null,
@@ -420,6 +421,7 @@ describe("DriversService", () => {
         status: "COMPLETED",
         currency: "EGP",
         finalFare: "98.00",
+        arrivedAt: now.toISOString(),
         completedAt: now.toISOString(),
       });
       expect(result.meta).toEqual({
