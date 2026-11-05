@@ -356,19 +356,22 @@ export function RideMap({
       return
     }
 
+    const lngLat: [number, number] = [
+      driverLocation.longitude,
+      driverLocation.latitude,
+    ]
+
     if (!driverMarker.current) {
       const element = createMarkerElement(
         "size-4 rounded-full border-2 border-background bg-[#0b0b0b] shadow-md ring-2 ring-signal/40",
         "Driver location"
       )
-
-      driverMarker.current = new Marker({ element }).addTo(map)
+      driverMarker.current = new Marker({ element })
+        .setLngLat(lngLat)
+        .addTo(map)
+    } else {
+      driverMarker.current.setLngLat(lngLat)
     }
-
-    driverMarker.current.setLngLat([
-      driverLocation.longitude,
-      driverLocation.latitude,
-    ])
   }, [driverKey, driverLocation, isReady])
 
   useEffect(() => {
