@@ -28,12 +28,12 @@ function OnboardingContent() {
 
 export default function DriverOnboardingPage() {
   return (
-    <main className="mx-auto w-full max-w-6xl px-5 py-8 sm:px-8 sm:py-12">
+    <div className="mx-auto w-full max-w-6xl px-5 py-8 sm:px-8 sm:py-12">
       <Suspense
         fallback={<AuthLoading compact label="Preparing driver setup" />}
       >
         <OnboardingContent />
       </Suspense>
-    </main>
+    </div>
   )
 }

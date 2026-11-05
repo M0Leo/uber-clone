@@ -6,7 +6,7 @@ import { Card } from "@/components/ui/card"
 
 export default function DriverHomePage() {
   return (
-    <main className="mx-auto w-full max-w-6xl px-5 py-8 sm:px-8 sm:py-12">
+    <div className="mx-auto w-full max-w-6xl px-5 py-8 sm:px-8 sm:py-12">
       <Card className="mx-auto max-w-xl rounded-3xl p-7 sm:p-9">
         <span className="grid size-12 place-items-center rounded-2xl bg-muted text-muted-foreground">
           <CarFront className="size-5" />
@@ -29,6 +29,6 @@ export default function DriverHomePage() {
           <ArrowRight className="size-4" />
         </Link>
       </Card>
-    </main>
+    </div>
   )
 }
