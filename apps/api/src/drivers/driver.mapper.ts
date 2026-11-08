@@ -10,7 +10,42 @@ import type {
   Payment,
   Place,
   Ride,
+  RouteGeometry,
 } from "./drivers.types";
+
+function mapRouteGeometry(
+  value: Prisma.JsonValue | null,
+): RouteGeometry | null {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    value.type !== "LineString" ||
+    !Array.isArray(value.coordinates)
+  ) {
+    return null;
+  }
+
+  const coordinates = value.coordinates;
+
+  if (
+    !coordinates.every(
+      (coordinate) =>
+        Array.isArray(coordinate) &&
+        coordinate.length === 2 &&
+        coordinate.every(
+          (point) => typeof point === "number" && Number.isFinite(point),
+        ),
+    )
+  ) {
+    return null;
+  }
+
+  return {
+    type: "LineString",
+    coordinates: coordinates as [number, number][],
+  };
+}
 
 export function mapPlace(
   latitude: Prisma.Decimal,
@@ -83,6 +118,7 @@ export function mapRide(ride: DriverRideRow): Ride {
       ride.dropoffLongitude,
       ride.dropoffAddress,
     ),
+    route: mapRouteGeometry(ride.routeGeometry),
     estimatedDistance: ride.estimatedDistance.toFixed(2),
     estimatedDuration: ride.estimatedDuration,
     estimatedFare: ride.estimatedFare.toFixed(2),

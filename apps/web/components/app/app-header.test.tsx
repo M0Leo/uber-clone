@@ -57,19 +57,38 @@ describe("AppHeader", () => {
 
     expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute(
       "href",
-      "/",
+      "/"
+    )
+    expect(screen.getByRole("link", { name: "History" })).toHaveAttribute(
+      "href",
+      "/history"
     )
     expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute(
       "href",
-      "/profile",
+      "/profile"
     )
     expect(screen.getByRole("link", { name: "Relay home" })).toHaveAttribute(
       "href",
-      "/",
+      "/"
     )
 
     const nav = screen.getByRole("navigation", { name: "Main navigation" })
     expect(nav.className.split(/\s+/)).not.toContain("hidden")
+  })
+
+  it("marks rider history active without marking home active", () => {
+    authenticate("RIDER")
+    pathnameMock.mockReturnValue("/history")
+
+    renderWithQuery(<AppHeader />)
+
+    expect(screen.getByRole("link", { name: "History" })).toHaveAttribute(
+      "aria-current",
+      "page"
+    )
+    expect(screen.getByRole("link", { name: "Home" })).not.toHaveAttribute(
+      "aria-current"
+    )
   })
 
   it("shows the driver navigation with a desktop-only top nav", () => {
@@ -80,20 +99,28 @@ describe("AppHeader", () => {
 
     expect(screen.getByRole("link", { name: "Drive" })).toHaveAttribute(
       "href",
-      "/driver",
+      "/driver"
+    )
+    expect(screen.getByRole("link", { name: "Earnings" })).toHaveAttribute(
+      "href",
+      "/driver/earnings"
+    )
+    expect(screen.getByRole("link", { name: "History" })).toHaveAttribute(
+      "href",
+      "/driver/history"
     )
     expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute(
       "href",
-      "/driver/profile",
+      "/driver/profile"
     )
     expect(screen.getByRole("link", { name: "Relay home" })).toHaveAttribute(
       "href",
-      "/driver",
+      "/driver"
     )
 
     const nav = screen.getByRole("navigation", { name: "Main navigation" })
     expect(nav.className.split(/\s+/)).toEqual(
-      expect.arrayContaining(["hidden", "md:flex"]),
+      expect.arrayContaining(["hidden", "md:flex"])
     )
   })
 
@@ -105,10 +132,10 @@ describe("AppHeader", () => {
 
     expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute(
       "aria-current",
-      "page",
+      "page"
     )
     expect(screen.getByRole("link", { name: "Drive" })).not.toHaveAttribute(
-      "aria-current",
+      "aria-current"
     )
   })
 })
@@ -121,15 +148,23 @@ describe("DriverBottomNav", () => {
 
     expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute(
       "aria-current",
-      "page",
+      "page"
     )
     expect(screen.getByRole("link", { name: "Drive" })).not.toHaveAttribute(
-      "aria-current",
+      "aria-current"
+    )
+    expect(screen.getByRole("link", { name: "Earnings" })).toHaveAttribute(
+      "href",
+      "/driver/earnings"
+    )
+    expect(screen.getByRole("link", { name: "History" })).toHaveAttribute(
+      "href",
+      "/driver/history"
     )
 
     const nav = screen.getByRole("navigation", { name: "Driver navigation" })
     expect(nav.className.split(/\s+/)).toEqual(
-      expect.arrayContaining(["fixed", "md:hidden"]),
+      expect.arrayContaining(["fixed", "md:hidden"])
     )
   })
 })

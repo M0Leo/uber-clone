@@ -1,6 +1,11 @@
 "use client"
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  keepPreviousData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query"
 import { ridesApi } from "@/lib/rides-api"
 import type {
   ActiveRideResponse,
@@ -8,15 +13,25 @@ import type {
   CreateRideInput,
   Place,
   Ride,
+  RideStatus,
 } from "@/lib/ride-types"
 import { useAuthStore } from "@/stores/auth-store"
+import { driverKeys } from "./use-driver-profile"
 
 export const rideKeys = {
   all: ["rides"] as const,
   active: (userId: string | null | undefined) =>
     ["rides", "active", userId] as const,
+  history: (
+    userId: string | null | undefined,
+    page: number,
+    limit: number,
+    status: RideStatus | undefined
+  ) => ["rides", "history", userId, page, limit, status ?? "ALL"] as const,
   driverLocation: (rideId: string | null | undefined) =>
     ["rides", "driver-location", rideId] as const,
+  nearbyDrivers: (rideId: string | null | undefined) =>
+    ["rides", "nearby-drivers", rideId] as const,
   estimate: (pickup: Place | null, dropoff: Place | null) =>
     [
       "rides",
@@ -53,11 +68,37 @@ export function useActiveRide() {
   })
 }
 
+export function useRideHistory({
+  page = 1,
+  limit = 20,
+  status,
+}: {
+  page?: number
+  limit?: number
+  status?: RideStatus
+} = {}) {
+  const token = useAuthStore((state) => state.accessToken)
+  const userId = useAuthStore((state) => state.user?.id)
+
+  return useQuery({
+    queryKey: rideKeys.history(userId, page, limit, status),
+    queryFn: () => {
+      if (!token) {
+        throw new Error("Not authenticated")
+      }
+
+      return ridesApi.history({ page, limit, status }, token)
+    },
+    enabled: Boolean(token && userId),
+    placeholderData: keepPreviousData,
+    retry: 2,
+  })
+}
+
 export function useRiderDriverLocation(ride: Ride | null) {
   const token = useAuthStore((state) => state.accessToken)
   const rideId = ride?.id ?? null
-  const isActive =
-    ride?.status === "ACCEPTED" || ride?.status === "IN_PROGRESS"
+  const isActive = ride?.status === "ACCEPTED" || ride?.status === "IN_PROGRESS"
 
   return useQuery({
     queryKey: rideKeys.driverLocation(rideId),
@@ -71,6 +112,26 @@ export function useRiderDriverLocation(ride: Ride | null) {
     enabled: Boolean(token && rideId && isActive),
     refetchInterval: isActive ? 5_000 : false,
     select: (data) => (isActive ? data : { location: null }),
+  })
+}
+
+export function useNearbyDrivers(ride: Ride | null) {
+  const token = useAuthStore((state) => state.accessToken)
+  const rideId = ride?.id ?? null
+  const isSearching = ride?.status === "REQUESTED"
+
+  return useQuery({
+    queryKey: rideKeys.nearbyDrivers(rideId),
+    queryFn: () => {
+      if (!token || !rideId) {
+        throw new Error("Not searching for a ride")
+      }
+
+      return ridesApi.nearbyDrivers(rideId, token)
+    },
+    enabled: Boolean(token && rideId && isSearching),
+    refetchInterval: isSearching ? 10_000 : false,
+    select: (data) => (isSearching ? data : { drivers: [] }),
   })
 }
 
@@ -142,6 +203,7 @@ export function useCompleteRide() {
         ride: null,
       })
       void queryClient.invalidateQueries({ queryKey: rideKeys.all })
+      void queryClient.invalidateQueries({ queryKey: driverKeys.all })
     },
   })
 }

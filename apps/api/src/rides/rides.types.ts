@@ -1,9 +1,6 @@
-import type { Payment, Ride } from "../drivers/drivers.types";
+import type { Payment, Ride, RouteGeometry } from "../drivers/drivers.types";
 
-export interface RouteGeometry {
-  type: "LineString";
-  coordinates: [number, number][];
-}
+export type { RouteGeometry } from "../drivers/drivers.types";
 
 export interface RouteResult {
   distanceKm: number;
@@ -39,6 +36,14 @@ export interface DriverLocation {
 
 export interface DriverLocationResponse {
   location: DriverLocation | null;
+}
+
+export interface NearbyDriverLocation extends DriverLocation {
+  driverId: string;
+}
+
+export interface NearbyDriversResponse {
+  drivers: NearbyDriverLocation[];
 }
 
 export interface RideCompletionResponse {

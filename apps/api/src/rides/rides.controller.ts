@@ -8,6 +8,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
 } from "@nestjs/common";
 
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
@@ -20,12 +21,14 @@ import {
   createRideSchema,
   declineRideOfferSchema,
   estimateRideSchema,
+  rideHistoryQuerySchema,
   updateRideFareSchema,
   type AcceptRideInput,
   type CompleteRideInput,
   type CreateRideInput,
   type DeclineRideOfferInput,
   type EstimateRideInput,
+  type RideHistoryQuery,
   type UpdateRideFareInput,
 } from "./dto/ride.schemas";
 import { RidesService } from "./rides.service";
@@ -33,10 +36,11 @@ import type {
   ActiveRideResponse,
   DriverLocationResponse,
   FareEstimate,
+  NearbyDriversResponse,
   RideCompletionResponse,
   RideOfferWindow,
 } from "./rides.types";
-import type { Ride } from "../drivers/drivers.types";
+import type { Paginated, Ride } from "../drivers/drivers.types";
 
 @Controller("rides")
 export class RidesController {
@@ -60,6 +64,16 @@ export class RidesController {
     return this.ridesService.createRide(user.id, dto);
   }
 
+  @Get()
+  @Roles("RIDER")
+  getRideHistory(
+    @CurrentUser() user: AuthUser,
+    @Query(new ZodValidationPipe(rideHistoryQuerySchema))
+    query: RideHistoryQuery,
+  ): Promise<Paginated<Ride>> {
+    return this.ridesService.getRideHistory(user.id, query);
+  }
+
   @Get("active")
   @Roles("RIDER", "DRIVER")
   getActiveRide(@CurrentUser() user: AuthUser): Promise<ActiveRideResponse> {
@@ -73,6 +87,15 @@ export class RidesController {
     @Param("rideId", new ParseUUIDPipe()) rideId: string,
   ): Promise<DriverLocationResponse> {
     return this.ridesService.getDriverLocation(user.id, rideId);
+  }
+
+  @Get(":rideId/nearby-drivers")
+  @Roles("RIDER")
+  getNearbyDrivers(
+    @CurrentUser() user: AuthUser,
+    @Param("rideId", new ParseUUIDPipe()) rideId: string,
+  ): Promise<NearbyDriversResponse> {
+    return this.ridesService.getNearbyDrivers(user.id, rideId);
   }
 
   @Post(":rideId/offer")

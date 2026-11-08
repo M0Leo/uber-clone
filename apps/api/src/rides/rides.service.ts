@@ -3,9 +3,10 @@ import { ConfigService } from "@nestjs/config";
 
 import type { AuthUser } from "../auth/types/auth-user.type";
 import { DomainException } from "../common/exceptions/domain.exception";
+import { haversineKm } from "../common/geo";
 import { mapPayment, mapRide } from "../drivers/driver.mapper";
 import { driverRideInclude } from "../drivers/driver.select";
-import type { Ride } from "../drivers/drivers.types";
+import type { Paginated, Ride } from "../drivers/drivers.types";
 import { Prisma } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import type {
@@ -13,21 +14,31 @@ import type {
   CreateRideInput,
   DeclineRideOfferInput,
   EstimateRideInput,
+  RideHistoryQuery,
   UpdateRideFareInput,
 } from "./dto/ride.schemas";
-import { calculateFare, readCommissionRate, readPricingConfig } from "./pricing";
+import {
+  calculateFare,
+  readCommissionRate,
+  readPricingConfig,
+} from "./pricing";
 import type {
   ActiveRideResponse,
   DriverLocationResponse,
   FareEstimate,
+  NearbyDriversResponse,
   RideCompletionResponse,
   RideOfferWindow,
 } from "./rides.types";
 import { RoutingService } from "./routing.service";
 
 const ACTIVE_RIDE_STATUSES = ["REQUESTED", "ACCEPTED", "IN_PROGRESS"] as const;
+const RIDE_HISTORY_STATUSES = ["COMPLETED", "CANCELLED"] as const;
 const COMPLETED_RIDE_VISIBLE_MS = 60 * 1000;
 const RIDE_OFFER_WINDOW_MS = 15_000;
+const NEARBY_DRIVER_RADIUS_KM = 3;
+const NEARBY_DRIVER_LIMIT = 20;
+const DRIVER_LOCATION_STALE_MS = 2 * 60 * 1000;
 
 type RideClient = Pick<Prisma.TransactionClient, "ride">;
 
@@ -43,6 +54,46 @@ function mapRideOfferWindow(offer: {
     shownAt: offer.shownAt.toISOString(),
     expiresAt: offer.expiresAt.toISOString(),
   };
+}
+
+function rideHistoryPageMeta(
+  page: number,
+  limit: number,
+  total: number,
+): Paginated<Ride>["meta"] {
+  return {
+    page,
+    limit,
+    total,
+    totalPages: total === 0 ? 0 : Math.ceil(total / limit),
+  };
+}
+
+function rideHistoryDateRange(
+  from?: string,
+  to?: string,
+): { gte?: Date; lte?: Date } | null {
+  if (!from && !to) {
+    return null;
+  }
+
+  return {
+    ...(from ? { gte: new Date(from) } : {}),
+    ...(to ? { lte: new Date(to) } : {}),
+  };
+}
+
+function parseRideHistorySort(
+  sort: string,
+): Prisma.RideOrderByWithRelationInput {
+  const [rawField, rawDirection] = sort.split(":");
+  const field =
+    rawField === "createdAt" || rawField === "status"
+      ? rawField
+      : "requestedAt";
+  const direction = rawDirection === "asc" ? "asc" : "desc";
+
+  return { [field]: direction } as Prisma.RideOrderByWithRelationInput;
 }
 
 @Injectable()
@@ -108,6 +159,7 @@ export class RidesService {
           dropoffLatitude: dto.dropoff.latitude,
           dropoffLongitude: dto.dropoff.longitude,
           dropoffAddress: dto.dropoff.address,
+          routeGeometry: route?.geometry as Prisma.InputJsonValue | undefined,
           estimatedDistance: estimate.estimatedDistance,
           estimatedDuration: estimate.estimatedDuration,
           estimatedFare:
@@ -179,10 +231,7 @@ export class RidesService {
         throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
       }
 
-      if (
-        existing.status !== "REQUESTED" &&
-        existing.status !== "ACCEPTED"
-      ) {
+      if (existing.status !== "REQUESTED" && existing.status !== "ACCEPTED") {
         throw new DomainException(
           409,
           "INVALID_RIDE_STATUS",
@@ -514,10 +563,7 @@ export class RidesService {
         throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
       }
 
-      if (
-        existing.status !== "ACCEPTED" ||
-        existing.driverId !== driver.id
-      ) {
+      if (existing.status !== "ACCEPTED" || existing.driverId !== driver.id) {
         throw new DomainException(
           409,
           "INVALID_RIDE_STATUS",
@@ -563,10 +609,7 @@ export class RidesService {
         throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
       }
 
-      if (
-        existing.status !== "ACCEPTED" ||
-        existing.driverId !== driver.id
-      ) {
+      if (existing.status !== "ACCEPTED" || existing.driverId !== driver.id) {
         throw new DomainException(
           409,
           "INVALID_RIDE_STATUS",
@@ -651,6 +694,8 @@ export class RidesService {
         .mul(readCommissionRate(this.config))
         .toDecimalPlaces(2);
       const driverEarnings = finalFare.minus(commission);
+      const completedAt = new Date();
+      const cashCollected = existing.paymentMethod === "CASH";
 
       const completed = await tx.ride.updateMany({
         where: {
@@ -663,7 +708,7 @@ export class RidesService {
           actualDistance: dto.actualDistance,
           actualDuration: dto.actualDuration,
           finalFare,
-          completedAt: new Date(),
+          completedAt,
         },
       });
 
@@ -685,7 +730,8 @@ export class RidesService {
           commission,
           driverEarnings,
           method: existing.paymentMethod,
-          status: "PENDING",
+          status: cashCollected ? "SUCCEEDED" : "PENDING",
+          processedAt: cashCollected ? completedAt : null,
         },
       });
 
@@ -704,6 +750,37 @@ export class RidesService {
 
       return { ride: mapRide(ride), payment: mapPayment(payment) };
     });
+  }
+
+  async getRideHistory(
+    userId: string,
+    query: RideHistoryQuery,
+  ): Promise<Paginated<Ride>> {
+    const where: Prisma.RideWhereInput = {
+      riderId: userId,
+      status: query.status ?? { in: [...RIDE_HISTORY_STATUSES] },
+    };
+    const dateRange = rideHistoryDateRange(query.from, query.to);
+
+    if (dateRange) {
+      where.requestedAt = dateRange;
+    }
+
+    const [rides, total] = await Promise.all([
+      this.prisma.ride.findMany({
+        where,
+        include: driverRideInclude,
+        orderBy: parseRideHistorySort(query.sort ?? "requestedAt:desc"),
+        skip: (query.page - 1) * query.limit,
+        take: query.limit,
+      }),
+      this.prisma.ride.count({ where }),
+    ]);
+
+    return {
+      data: rides.map(mapRide),
+      meta: rideHistoryPageMeta(query.page, query.limit, total),
+    };
   }
 
   async getActiveRide(user: AuthUser): Promise<ActiveRideResponse> {
@@ -786,6 +863,105 @@ export class RidesService {
         longitude: driver.currentLongitude.toNumber(),
         updatedAt: driver.lastLocationUpdate.toISOString(),
       },
+    };
+  }
+
+  async getNearbyDrivers(
+    userId: string,
+    rideId: string,
+  ): Promise<NearbyDriversResponse> {
+    const ride = await this.prisma.ride.findFirst({
+      where: {
+        id: rideId,
+        riderId: userId,
+        status: "REQUESTED",
+      },
+      select: {
+        pickupLatitude: true,
+        pickupLongitude: true,
+      },
+    });
+
+    if (!ride) {
+      throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+    }
+
+    const latitude = ride.pickupLatitude.toNumber();
+    const longitude = ride.pickupLongitude.toNumber();
+    const latitudeDelta = NEARBY_DRIVER_RADIUS_KM / 111.32;
+    const longitudeDelta =
+      NEARBY_DRIVER_RADIUS_KM /
+      (111.32 * Math.max(Math.cos((latitude * Math.PI) / 180), 0.0001));
+    const staleBefore = new Date(Date.now() - DRIVER_LOCATION_STALE_MS);
+
+    const drivers = await this.prisma.driver.findMany({
+      where: {
+        isOnline: true,
+        isAvailable: true,
+        currentLatitude: {
+          not: null,
+          gte: latitude - latitudeDelta,
+          lte: latitude + latitudeDelta,
+        },
+        currentLongitude: {
+          not: null,
+          gte: longitude - longitudeDelta,
+          lte: longitude + longitudeDelta,
+        },
+        lastLocationUpdate: { gte: staleBefore },
+      },
+      select: {
+        id: true,
+        currentLatitude: true,
+        currentLongitude: true,
+        lastLocationUpdate: true,
+      },
+    });
+
+    const nearby = drivers.flatMap((driver) => {
+      if (
+        driver.currentLatitude === null ||
+        driver.currentLongitude === null ||
+        driver.lastLocationUpdate === null ||
+        driver.lastLocationUpdate < staleBefore
+      ) {
+        return [];
+      }
+
+      const driverLatitude = driver.currentLatitude.toNumber();
+      const driverLongitude = driver.currentLongitude.toNumber();
+      const distanceKm = haversineKm(
+        latitude,
+        longitude,
+        driverLatitude,
+        driverLongitude,
+      );
+
+      if (distanceKm > NEARBY_DRIVER_RADIUS_KM + 0.001) {
+        return [];
+      }
+
+      return [
+        {
+          driverId: driver.id,
+          latitude: driverLatitude,
+          longitude: driverLongitude,
+          updatedAt: driver.lastLocationUpdate.toISOString(),
+          distanceKm,
+        },
+      ];
+    });
+
+    return {
+      drivers: nearby
+        .sort((left, right) => left.distanceKm - right.distanceKm)
+        .slice(0, NEARBY_DRIVER_LIMIT)
+        .map(({ driverId, latitude, longitude, updatedAt }) => ({
+          driverId,
+          latitude,
+          longitude,
+          updatedAt,
+        })),
     };
   }
 

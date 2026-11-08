@@ -13,6 +13,17 @@ beforeEach(() => {
   requestMock.mockResolvedValue({})
 })
 
+describe("ridesApi rider history", () => {
+  it("loads ride history with encoded query parameters", async () => {
+    await ridesApi.history({ page: 2, limit: 10, status: "COMPLETED" }, "token")
+
+    expect(requestMock).toHaveBeenCalledWith(
+      "/rides?page=2&limit=10&status=COMPLETED",
+      { token: "token" }
+    )
+  })
+})
+
 describe("ridesApi driver actions", () => {
   it("opens and declines a ride offer", async () => {
     await ridesApi.openOffer("ride-1", "token")
@@ -57,7 +68,7 @@ describe("ridesApi driver actions", () => {
     await ridesApi.complete(
       "ride-1",
       { actualDistance: "8.40", actualDuration: 22 },
-      "token",
+      "token"
     )
 
     expect(requestMock).toHaveBeenCalledWith("/rides/ride-1/complete", {
@@ -70,9 +81,16 @@ describe("ridesApi driver actions", () => {
   it("loads the assigned driver location", async () => {
     await ridesApi.driverLocation("ride-1", "token")
 
-    expect(requestMock).toHaveBeenCalledWith(
-      "/rides/ride-1/driver-location",
-      { token: "token" },
-    )
+    expect(requestMock).toHaveBeenCalledWith("/rides/ride-1/driver-location", {
+      token: "token",
+    })
+  })
+
+  it("loads nearby drivers for a searching ride", async () => {
+    await ridesApi.nearbyDrivers("ride-1", "token")
+
+    expect(requestMock).toHaveBeenCalledWith("/rides/ride-1/nearby-drivers", {
+      token: "token",
+    })
   })
 })

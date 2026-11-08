@@ -5,7 +5,11 @@ import { RideMap } from "./ride-map"
 
 const { mapInstances, markerInstances } = vi.hoisted(() => ({
   mapInstances: [] as Array<{ emit: (event: string) => void }>,
-  markerInstances: [] as Array<{ lngLat: [number, number] | null }>,
+  markerInstances: [] as Array<{
+    lngLat: [number, number] | null
+    element: HTMLElement | null
+    removed: boolean
+  }>,
 }))
 
 vi.mock("next-themes", () => ({
@@ -67,8 +71,11 @@ vi.mock("maplibre-gl", () => {
 
   class MockMarker {
     lngLat: [number, number] | null = null
+    element: HTMLElement | null
+    removed = false
 
-    constructor(_options: { element?: HTMLElement }) {
+    constructor(options: { element?: HTMLElement }) {
+      this.element = options.element ?? null
       markerInstances.push(this)
     }
 
@@ -87,6 +94,7 @@ vi.mock("maplibre-gl", () => {
     }
 
     remove() {
+      this.removed = true
       return this
     }
   }
@@ -116,5 +124,100 @@ describe("RideMap", () => {
 
     await waitFor(() => expect(markerInstances).toHaveLength(1))
     expect(markerInstances[0]?.lngLat).toEqual([31.24, 30.05])
+  })
+
+  it("renders nearby drivers and updates their positions", async () => {
+    const { rerender } = render(
+      <RideMap
+        nearbyDrivers={[
+          {
+            driverId: "driver-1",
+            latitude: 30.01,
+            longitude: 31.01,
+            updatedAt: "2026-11-08T10:00:00.000Z",
+          },
+          {
+            driverId: "driver-2",
+            latitude: 30.02,
+            longitude: 31.02,
+            updatedAt: "2026-11-08T10:00:00.000Z",
+          },
+        ]}
+      />
+    )
+
+    act(() => {
+      mapInstances[0]?.emit("load")
+    })
+
+    await waitFor(() => expect(markerInstances).toHaveLength(2))
+    expect(markerInstances.map((marker) => marker.lngLat)).toEqual([
+      [31.01, 30.01],
+      [31.02, 30.02],
+    ])
+    expect(
+      markerInstances.every(
+        (marker) =>
+          marker.element?.getAttribute("aria-label") ===
+          "Available driver nearby"
+      )
+    ).toBe(true)
+
+    rerender(
+      <RideMap
+        nearbyDrivers={[
+          {
+            driverId: "driver-1",
+            latitude: 30.03,
+            longitude: 31.03,
+            updatedAt: "2026-11-08T10:00:10.000Z",
+          },
+          {
+            driverId: "driver-2",
+            latitude: 30.02,
+            longitude: 31.02,
+            updatedAt: "2026-11-08T10:00:10.000Z",
+          },
+        ]}
+      />
+    )
+
+    await waitFor(() =>
+      expect(markerInstances[0]?.lngLat).toEqual([31.03, 30.03])
+    )
+    expect(markerInstances).toHaveLength(2)
+  })
+
+  it("removes nearby driver markers when the list empties", async () => {
+    const { rerender } = render(
+      <RideMap
+        nearbyDrivers={[
+          {
+            driverId: "driver-1",
+            latitude: 30.01,
+            longitude: 31.01,
+            updatedAt: "2026-11-08T10:00:00.000Z",
+          },
+          {
+            driverId: "driver-2",
+            latitude: 30.02,
+            longitude: 31.02,
+            updatedAt: "2026-11-08T10:00:00.000Z",
+          },
+        ]}
+      />
+    )
+
+    act(() => {
+      mapInstances[0]?.emit("load")
+    })
+
+    await waitFor(() => expect(markerInstances).toHaveLength(2))
+
+    rerender(<RideMap nearbyDrivers={[]} />)
+
+    await waitFor(() =>
+      expect(markerInstances.every((marker) => marker.removed)).toBe(true)
+    )
   })
 })

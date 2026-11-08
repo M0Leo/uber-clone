@@ -55,12 +55,38 @@ describe("driversApi", () => {
   it("loads nearby ride requests with encoded query parameters", async () => {
     await driversApi.rideRequests(
       { latitude: 30, longitude: 31, radiusKm: 5, limit: 20 },
-      "token",
+      "token"
     )
 
     expect(requestMock).toHaveBeenCalledWith(
       "/drivers/me/ride-requests?latitude=30&longitude=31&radiusKm=5&limit=20",
-      { token: "token" },
+      { token: "token" }
+    )
+  })
+
+  it("loads driver ride history with encoded query parameters", async () => {
+    await driversApi.rides(
+      {
+        page: 2,
+        limit: 10,
+        status: "COMPLETED",
+        from: "2026-11-01T00:00:00.000Z",
+      },
+      "token"
+    )
+
+    expect(requestMock).toHaveBeenCalledWith(
+      "/drivers/me/rides?page=2&limit=10&status=COMPLETED&from=2026-11-01T00%3A00%3A00.000Z",
+      { token: "token" }
+    )
+  })
+
+  it("loads the earnings summary with the selected granularity", async () => {
+    await driversApi.earnings({ granularity: "week" }, "token")
+
+    expect(requestMock).toHaveBeenCalledWith(
+      "/drivers/me/earnings?granularity=week",
+      { token: "token" }
     )
   })
 

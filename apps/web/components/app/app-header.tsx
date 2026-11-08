@@ -13,11 +13,14 @@ import { ThemeToggle } from "./theme-toggle"
 
 const riderNavigation = [
   { href: "/", label: "Home" },
+  { href: "/history", label: "History" },
   { href: "/profile", label: "Profile" },
 ]
 
 const driverNavigation = [
   { href: "/driver", label: "Drive" },
+  { href: "/driver/earnings", label: "Earnings" },
+  { href: "/driver/history", label: "History" },
   { href: "/driver/profile", label: "Profile" },
 ]
 
@@ -35,7 +38,7 @@ export function AppHeader() {
         <Link
           href={logoHref}
           aria-label="Relay home"
-          className="rounded-xl focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="rounded-xl focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
         >
           <Logo />
         </Link>
@@ -44,7 +47,7 @@ export function AppHeader() {
           aria-label="Main navigation"
           className={cn(
             "items-center gap-1 text-sm font-medium text-muted-foreground",
-            isDriver ? "hidden md:flex" : "flex",
+            isDriver ? "hidden md:flex" : "flex"
           )}
         >
           {navigation.map((item) => {
@@ -56,8 +59,8 @@ export function AppHeader() {
                 href={item.href}
                 aria-current={isActive ? "page" : undefined}
                 className={cn(
-                  "rounded-lg px-2.5 py-1.5 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-                  isActive && "bg-muted text-foreground",
+                  "rounded-lg px-2.5 py-1.5 transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
+                  isActive && "bg-muted text-foreground"
                 )}
               >
                 {item.label}

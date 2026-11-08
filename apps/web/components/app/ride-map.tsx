@@ -16,7 +16,11 @@ import {
 import "maplibre-gl/dist/maplibre-gl.css"
 
 import type { MapCoordinates, MapTarget } from "@/lib/map-types"
-import type { Place, RouteGeometry } from "@/lib/ride-types"
+import type {
+  NearbyDriverLocation,
+  Place,
+  RouteGeometry,
+} from "@/lib/ride-types"
 import { cn } from "@/lib/utils"
 
 const LIGHT_STYLE = "https://tiles.openfreemap.org/styles/positron"
@@ -32,11 +36,14 @@ const EMPTY_ROUTE = {
   features: [],
 }
 
+const EMPTY_NEARBY_DRIVERS: NearbyDriverLocation[] = []
+
 interface RideMapProps {
   pickup?: Place | null
   dropoff?: Place | null
   route?: RouteGeometry | null
   driverLocation?: MapCoordinates | null
+  nearbyDrivers?: NearbyDriverLocation[]
   activeTarget?: MapTarget
   onActiveTargetChange?: (target: MapTarget) => void
   onMapClick?: (coordinates: MapCoordinates) => void
@@ -86,6 +93,7 @@ export function RideMap({
   dropoff = null,
   route = null,
   driverLocation = null,
+  nearbyDrivers = EMPTY_NEARBY_DRIVERS,
   activeTarget = "pickup",
   onActiveTargetChange,
   onMapClick,
@@ -96,6 +104,7 @@ export function RideMap({
   const pickupMarker = useRef<Marker | null>(null)
   const dropoffMarker = useRef<Marker | null>(null)
   const driverMarker = useRef<Marker | null>(null)
+  const nearbyDriverMarkers = useRef(new globalThis.Map<string, Marker>())
   const hasCenteredOnDriver = useRef(false)
   const lastFitKey = useRef("")
   const onMapClickRef = useRef(onMapClick)
@@ -113,6 +122,12 @@ export function RideMap({
   const driverKey = driverLocation
     ? `${driverLocation.latitude},${driverLocation.longitude}`
     : ""
+  const nearbyKey = nearbyDrivers
+    .map(
+      (driver) =>
+        `${driver.driverId}:${driver.latitude},${driver.longitude}:${driver.updatedAt}`
+    )
+    .join("|")
   const firstRoutePoint = route?.coordinates[0]
   const lastRoutePoint = route?.coordinates[route.coordinates.length - 1]
   const routeKey = route
@@ -373,6 +388,55 @@ export function RideMap({
       driverMarker.current.setLngLat(lngLat)
     }
   }, [driverKey, driverLocation, isReady])
+
+  useEffect(() => {
+    if (!isReady) return
+
+    const map = mapInstance.current
+
+    if (!map) return
+
+    const activeDriverIds = new Set(
+      nearbyDrivers.map((driver) => driver.driverId)
+    )
+
+    for (const [driverId, marker] of nearbyDriverMarkers.current) {
+      if (!activeDriverIds.has(driverId)) {
+        marker.remove()
+        nearbyDriverMarkers.current.delete(driverId)
+      }
+    }
+
+    for (const driver of nearbyDrivers) {
+      const lngLat: [number, number] = [driver.longitude, driver.latitude]
+      const existing = nearbyDriverMarkers.current.get(driver.driverId)
+
+      if (existing) {
+        existing.setLngLat(lngLat)
+        continue
+      }
+
+      const element = createMarkerElement(
+        "size-3.5 rounded-full border-2 border-background bg-[#0b0b0b]/85 shadow-md ring-2 ring-signal/25",
+        "Available driver nearby"
+      )
+      const marker = new Marker({ element }).setLngLat(lngLat).addTo(map)
+
+      nearbyDriverMarkers.current.set(driver.driverId, marker)
+    }
+  }, [isReady, nearbyDrivers, nearbyKey])
+
+  useEffect(() => {
+    const markers = nearbyDriverMarkers.current
+
+    return () => {
+      for (const marker of markers.values()) {
+        marker.remove()
+      }
+
+      markers.clear()
+    }
+  }, [])
 
   useEffect(() => {
     if (!isReady || !driverLocation || hasCenteredOnDriver.current) return

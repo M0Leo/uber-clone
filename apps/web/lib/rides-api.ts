@@ -1,4 +1,5 @@
 import { apiRequest } from "./api-client"
+import type { Paginated } from "./api-types"
 import type {
   ActiveRideResponse,
   CompleteRideInput,
@@ -6,11 +7,44 @@ import type {
   DriverLocationResponse,
   EstimateRideInput,
   FareEstimate,
+  NearbyDriversResponse,
   Ride,
   RideCompletionResponse,
+  RideHistoryQuery,
   RideOfferWindow,
   UpdateRideFareInput,
 } from "./ride-types"
+
+function rideHistoryQuery(query: RideHistoryQuery): string {
+  const params = new URLSearchParams()
+
+  if (query.page !== undefined) {
+    params.set("page", String(query.page))
+  }
+
+  if (query.limit !== undefined) {
+    params.set("limit", String(query.limit))
+  }
+
+  if (query.status !== undefined) {
+    params.set("status", query.status)
+  }
+
+  if (query.from !== undefined) {
+    params.set("from", query.from)
+  }
+
+  if (query.to !== undefined) {
+    params.set("to", query.to)
+  }
+
+  if (query.sort !== undefined) {
+    params.set("sort", query.sort)
+  }
+
+  const search = params.toString()
+  return search ? `?${search}` : ""
+}
 
 export const ridesApi = {
   estimate(input: EstimateRideInput, token: string) {
@@ -29,6 +63,12 @@ export const ridesApi = {
     })
   },
 
+  history(query: RideHistoryQuery, token: string) {
+    return apiRequest<Paginated<Ride>>(`/rides${rideHistoryQuery(query)}`, {
+      token,
+    })
+  },
+
   active(token: string) {
     return apiRequest<ActiveRideResponse>("/rides/active", { token })
   },
@@ -40,11 +80,7 @@ export const ridesApi = {
     })
   },
 
-  declineOffer(
-    rideId: string,
-    reason: "REJECTED" | "EXPIRED",
-    token: string,
-  ) {
+  declineOffer(rideId: string, reason: "REJECTED" | "EXPIRED", token: string) {
     return apiRequest<void>(`/rides/${rideId}/decline`, {
       method: "POST",
       body: { reason },
@@ -52,11 +88,7 @@ export const ridesApi = {
     })
   },
 
-  accept(
-    rideId: string,
-    input: { expectedFare?: number },
-    token: string,
-  ) {
+  accept(rideId: string, input: { expectedFare?: number }, token: string) {
     return apiRequest<Ride>(`/rides/${rideId}/accept`, {
       method: "POST",
       body: input,
@@ -89,7 +121,14 @@ export const ridesApi = {
   driverLocation(rideId: string, token: string) {
     return apiRequest<DriverLocationResponse>(
       `/rides/${rideId}/driver-location`,
-      { token },
+      { token }
+    )
+  },
+
+  nearbyDrivers(rideId: string, token: string) {
+    return apiRequest<NearbyDriversResponse>(
+      `/rides/${rideId}/nearby-drivers`,
+      { token }
     )
   },
 

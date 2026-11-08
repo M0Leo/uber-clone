@@ -244,6 +244,7 @@ export function ActiveDrive({ ride, onCompleted }: ActiveDriveProps) {
         <RideMap
           pickup={ride.pickup}
           dropoff={ride.dropoff}
+          route={ride.route}
           driverLocation={location.coordinates}
         />
       </section>

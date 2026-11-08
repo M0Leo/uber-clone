@@ -1,11 +1,6 @@
 "use client"
 
-import {
-  useEffect,
-  useState,
-  type ChangeEvent,
-  type FormEvent,
-} from "react"
+import { useEffect, useState, type ChangeEvent, type FormEvent } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import {
@@ -19,7 +14,6 @@ import {
   RotateCcw,
 } from "lucide-react"
 
-import { AppHeader } from "@/components/app/app-header"
 import { PlaceSearch } from "@/components/app/place-search"
 import { RideMap } from "@/components/app/ride-map"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -77,9 +71,7 @@ export default function NewRidePage() {
       : ""
   const fareAmount = Number(fareValue)
   const fareIsValid =
-    Number.isInteger(fareAmount) &&
-    fareAmount >= 1 &&
-    fareAmount <= 1_000_000
+    Number.isInteger(fareAmount) && fareAmount >= 1 && fareAmount <= 1_000_000
   const fareError =
     fareTouched && !fareIsValid
       ? fareValue.trim() === ""
@@ -93,14 +85,12 @@ export default function NewRidePage() {
     !estimate.isFetching &&
     !createRide.isPending &&
     !isResolving &&
-    fareIsValid,
+    fareIsValid
   )
   const isActiveRideError =
     createRide.error instanceof ApiError && createRide.error.status === 409
   const surge =
-    estimate.data !== undefined
-      ? Number(estimate.data.surgeMultiplier)
-      : 1
+    estimate.data !== undefined ? Number(estimate.data.surgeMultiplier) : 1
 
   useEffect(() => {
     const draft = readBookingDraft()
@@ -193,14 +183,12 @@ export default function NewRidePage() {
           clearBookingDraft()
           router.replace("/")
         },
-      },
+      }
     )
   }
 
   return (
     <div className="min-h-svh bg-background">
-      <AppHeader />
-
       <main className="mx-auto w-full max-w-6xl px-5 py-8 sm:px-8 sm:py-10">
         <Link
           href="/"
@@ -399,10 +387,7 @@ export default function NewRidePage() {
                 )}
               </div>
 
-              <fieldset
-                disabled={createRide.isPending}
-                className="space-y-2.5"
-              >
+              <fieldset disabled={createRide.isPending} className="space-y-2.5">
                 <legend className="text-sm font-medium">Payment method</legend>
 
                 <div className="grid gap-2.5">
@@ -412,8 +397,7 @@ export default function NewRidePage() {
                       paymentMethod === "CASH"
                         ? "border-signal/50 bg-signal/5"
                         : "border-border hover:bg-muted/40",
-                      createRide.isPending &&
-                        "pointer-events-none opacity-60",
+                      createRide.isPending && "pointer-events-none opacity-60"
                     )}
                   >
                     <input
@@ -531,9 +515,7 @@ export default function NewRidePage() {
               pickup={pickup}
               dropoff={dropoff}
               route={
-                estimate.isFetching
-                  ? null
-                  : (estimate.data?.route ?? null)
+                estimate.isFetching ? null : (estimate.data?.route ?? null)
               }
               activeTarget={activeTarget}
               onActiveTargetChange={setActiveTarget}

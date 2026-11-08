@@ -6,7 +6,13 @@ export type RideStatus =
 export type PaymentMethod = "CASH" | "STRIPE"
 
 export type PaymentStatus =
-  "PENDING" | "PROCESSING" | "COMPLETED" | "FAILED" | "REFUNDED"
+  | "PENDING"
+  | "PROCESSING"
+  | "SUCCEEDED"
+  | "FAILED"
+  | "CANCELLED"
+  | "REFUNDED"
+  | "PARTIALLY_REFUNDED"
 
 export interface Place {
   latitude: number
@@ -58,6 +64,7 @@ export interface Ride {
   status: RideStatus
   pickup: Place
   dropoff: Place
+  route: RouteGeometry | null
   estimatedDistance: string
   estimatedDuration: number
   estimatedFare: string
@@ -80,6 +87,15 @@ export interface Ride {
   payment: RidePayment | null
   createdAt: string
   updatedAt: string
+}
+
+export interface RideHistoryQuery {
+  page?: number
+  limit?: number
+  status?: RideStatus
+  from?: string
+  to?: string
+  sort?: string
 }
 
 export interface FareEstimate {
@@ -128,4 +144,15 @@ export interface RideCompletionResponse {
 
 export interface DriverLocationResponse {
   location: import("./driver-types").DriverLocation | null
+}
+
+export interface NearbyDriverLocation {
+  driverId: string
+  latitude: number
+  longitude: number
+  updatedAt: string
+}
+
+export interface NearbyDriversResponse {
+  drivers: NearbyDriverLocation[]
 }

@@ -1,7 +1,8 @@
 "use client"
 
-import { MapPin, Route, ShieldCheck } from "lucide-react"
-import { AppHeader } from "@/components/app/app-header"
+import Link from "next/link"
+import { ArrowRight, Route, ShieldCheck } from "lucide-react"
+
 import { LogoutButton } from "@/components/app/logout-button"
 import { useAuthStore } from "@/stores/auth-store"
 import { formatMemberSince, initials } from "@/lib/format"
@@ -18,7 +19,6 @@ export default function ProfilePage() {
 
   return (
     <div className="min-h-svh bg-background">
-      <AppHeader />
       <main className="mx-auto w-full max-w-6xl px-5 py-8 sm:px-8 sm:py-12">
         <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -58,7 +58,7 @@ export default function ProfilePage() {
 
             <div className="relative z-10">
               <span className="inline-flex items-center gap-2 rounded-full border border-white/15 px-3 py-1.5 text-[11px] text-white/55">
-                <span className="size-1.5 rounded-full bg-signal animate-signal-pulse" />
+                <span className="animate-signal-pulse size-1.5 rounded-full bg-signal" />
                 Signed in as {roleLabel.toLowerCase()}
               </span>
 
@@ -107,7 +107,9 @@ export default function ProfilePage() {
             <dl className="mt-6 divide-y divide-border border-y border-border text-sm">
               <div className="flex items-center justify-between gap-4 py-3.5">
                 <dt className="text-muted-foreground">Email</dt>
-                <dd className="max-w-[60%] truncate text-right">{user.email}</dd>
+                <dd className="max-w-[60%] truncate text-right">
+                  {user.email}
+                </dd>
               </div>
               <div className="flex items-center justify-between gap-4 py-3.5">
                 <dt className="text-muted-foreground">Phone</dt>
@@ -133,23 +135,30 @@ export default function ProfilePage() {
           </section>
         </div>
 
-        <section className="mt-5 rounded-3xl border border-dashed border-border bg-muted/20 p-7 sm:p-9">
+        <section className="mt-5 rounded-3xl border border-border bg-card p-7 sm:p-9">
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <p className="text-[10px] font-medium tracking-[0.2em] text-muted-foreground uppercase">
                 Trip history
               </p>
               <h2 className="mt-2 text-lg font-medium tracking-[-0.02em]">
-                No trips yet
+                Every ride in one place
               </h2>
               <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">
-                Your rides will appear here after your first trip. Your account
-                is ready whenever you are.
+                Review completed and cancelled trips, fares, and the driver who
+                took you there.
               </p>
             </div>
-            <div className="grid size-14 shrink-0 place-items-center rounded-2xl border border-border bg-background text-muted-foreground">
-              <MapPin className="size-6" />
-            </div>
+            <Link
+              href="/history"
+              className="group inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-border bg-background px-4 text-sm font-medium transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+            >
+              View ride history
+              <ArrowRight
+                aria-hidden="true"
+                className="size-4 transition-transform group-hover:translate-x-0.5"
+              />
+            </Link>
           </div>
         </section>
       </main>

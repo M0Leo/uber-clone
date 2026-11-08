@@ -98,6 +98,8 @@ model Ride {
   dropoffLongitude Decimal @db.Decimal(11, 8)
   dropoffAddress   String
 
+  routeGeometry Json?
+
   estimatedDistance Decimal @db.Decimal(10, 2)
   estimatedDuration Int
   estimatedFare     Decimal @db.Decimal(10, 2)

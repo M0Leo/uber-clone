@@ -16,7 +16,7 @@ This stays inside the existing Relay web app. It reuses the current Next.js App 
 - The 15-second offer is a per-driver display window, not a global reservation. The request remains available to other eligible drivers.
 - If a driver rejects an offer, or lets its 15 seconds expire, that driver does not see the request again unless the rider changes the fare.
 - The suppression is persisted server-side so a refresh or another device does not bring the request back.
-- The accepted fare remains the agreed fare. Completion continues to create a `PENDING` payment with the existing 20% commission.
+- The accepted fare remains the agreed fare. Completion settles cash payments as `SUCCEEDED` with `processedAt`; Stripe payments remain `PENDING` until card processing is implemented. Commission stays at the existing 20%.
 - Mark-as-arrived is real state, not local UI. It is visible to the rider.
 - Driver accounts are routed away from the rider booking home.
 
@@ -165,7 +165,7 @@ This survives refresh, new tabs, and different devices. It also means a driver w
 - **Accepted:** "Heading to pickup" with pickup details, Navigate, Mark as arrived, and a live-location status.
 - **Arrived:** `arrivedAt` is set. Show "At pickup" and make Start ride the primary action.
 - **In progress:** "On the way" with destination details and Complete ride as the primary action.
-- **Completed just now:** the completion response is held locally long enough to show a summary: final fare, commission, driver earnings, payment status (`PENDING`), and a button back to Driver Home. A reload after completion returns to the empty state because the driver's active-ride endpoint excludes completed rides.
+- **Completed just now:** the completion response is held locally long enough to show a summary: final fare, commission, driver earnings, payment status (`SUCCEEDED` for cash, `PENDING` for Stripe), and a button back to Driver Home. A reload after completion returns to the empty state because the driver's active-ride endpoint excludes completed rides.
 - **Cancelled by rider:** the active ride disappears on the next poll. The screen returns to the empty state and shows a short "This ride was cancelled" notice.
 
 ### Actions
@@ -354,7 +354,7 @@ A newly registered `DRIVER` starts without a `Driver` row. Registration creates 
 
 - Backend tests cover offer creation/filtering, same-fare suppression, fare-change re-offer, expiry, reject, accept guard, arrival, start-before-arrival, rider location authorization, and active-ride restrictions.
 - Web tests cover role routing, first-run onboarding, online gating, offer countdown/accept/reject, hidden-after-expiry, profile edits, active-ride transitions, and rider live-location rendering.
-- Manual two-session check: a new driver completes onboarding, gets a vehicle approved, goes online; rider creates a ride; driver sees the offer, accepts, shares location; rider sees the marker; driver marks arrived, starts, completes; rider sees completion; payment is `PENDING`.
+- Manual two-session check: a new driver completes onboarding, gets a vehicle approved, goes online; rider creates a ride; driver sees the offer, accepts, shares location; rider sees the marker; driver marks arrived, starts, completes; rider sees completion; a cash payment is `SUCCEEDED` and a Stripe payment is `PENDING`.
 - Manual rejection check: reject a ride, refresh the driver, confirm it stays hidden; change the rider fare, confirm it reappears with a fresh window.
 - Existing rider and driver API tests still pass.
 - The driver flow works with the browser geolocation permission denied and with map tiles unavailable.

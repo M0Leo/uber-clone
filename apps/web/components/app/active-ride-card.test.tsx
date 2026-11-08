@@ -23,6 +23,7 @@ function ride(overrides: Partial<Ride> = {}): Ride {
       longitude: 31.2497,
       address: "Ramses Station, Cairo",
     },
+    route: null,
     estimatedDistance: "5.25",
     estimatedDuration: 18,
     estimatedFare: "120.00",

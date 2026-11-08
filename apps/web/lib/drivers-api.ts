@@ -3,7 +3,10 @@ import type {
   CreateDriverProfileInput,
   DriverLocation,
   DriverProfile,
+  DriverRidesQuery,
   DriverVehicle,
+  EarningsQuery,
+  EarningsSummary,
   Paginated,
   RideRequestSummary,
   RideRequestsQuery,
@@ -12,6 +15,7 @@ import type {
   UpdateDriverStatusInput,
   VehicleInput,
 } from "./driver-types"
+import type { Ride } from "./ride-types"
 
 function rideRequestsQuery(query: RideRequestsQuery): string {
   const params = new URLSearchParams()
@@ -27,6 +31,60 @@ function rideRequestsQuery(query: RideRequestsQuery): string {
   }
 
   return params.toString()
+}
+
+function driverRidesQuery(query: DriverRidesQuery): string {
+  const params = new URLSearchParams()
+
+  if (query.page !== undefined) {
+    params.set("page", String(query.page))
+  }
+
+  if (query.limit !== undefined) {
+    params.set("limit", String(query.limit))
+  }
+
+  if (query.status !== undefined) {
+    params.set("status", query.status)
+  }
+
+  if (query.from !== undefined) {
+    params.set("from", query.from)
+  }
+
+  if (query.to !== undefined) {
+    params.set("to", query.to)
+  }
+
+  if (query.sort !== undefined) {
+    params.set("sort", query.sort)
+  }
+
+  const search = params.toString()
+  return search ? `?${search}` : ""
+}
+
+function earningsQuery(query: EarningsQuery): string {
+  const params = new URLSearchParams()
+
+  if (query.granularity !== undefined) {
+    params.set("granularity", query.granularity)
+  }
+
+  if (query.status !== undefined) {
+    params.set("status", query.status)
+  }
+
+  if (query.from !== undefined) {
+    params.set("from", query.from)
+  }
+
+  if (query.to !== undefined) {
+    params.set("to", query.to)
+  }
+
+  const search = params.toString()
+  return search ? `?${search}` : ""
 }
 
 export const driversApi = {
@@ -69,7 +127,21 @@ export const driversApi = {
   rideRequests(query: RideRequestsQuery, token: string) {
     return apiRequest<Paginated<RideRequestSummary>>(
       `/drivers/me/ride-requests?${rideRequestsQuery(query)}`,
-      { token },
+      { token }
+    )
+  },
+
+  rides(query: DriverRidesQuery, token: string) {
+    return apiRequest<Paginated<Ride>>(
+      `/drivers/me/rides${driverRidesQuery(query)}`,
+      { token }
+    )
+  },
+
+  earnings(query: EarningsQuery, token: string) {
+    return apiRequest<EarningsSummary>(
+      `/drivers/me/earnings${earningsQuery(query)}`,
+      { token }
     )
   },
 

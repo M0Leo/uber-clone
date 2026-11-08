@@ -6,11 +6,13 @@ info:
     Complete API contract for the Uber Clone NestJS API.
 
     - **Implemented:** authentication, profile management, the driver workspace
-      (D1-D11), vehicle management (V1-V4), rider booking (R1-R3), per-driver
-      offers (R14-R15), and the driver accept/arrive/start/complete lifecycle
-      with rider live-location polling (R6-R9, R13, R16-R17).
-    - **Planned:** ride history/details, ETA tracking, and ratings (R4-R5,
-      R10-R12), payments (P1-P7), and administration (AD1-AD16).
+      (D1-D11), vehicle management (V1-V4), rider booking and history (R1-R4),
+      per-driver offers (R14-R15), the driver
+      accept/arrive/start/complete lifecycle with cash settlement, rider
+      live-location polling (R6-R9, R13, R16-R17), and nearby-driver
+      visibility during matching (R18).
+    - **Planned:** ride details, ETA tracking, and ratings (R5, R10-R12),
+      card payments (P1-P7), and administration (AD1-AD16).
 
     Operations are marked with `x-implementation-status` and, where applicable,
     `x-endpoint-id` from `docs/API.md`. All protected operations use
@@ -921,15 +923,21 @@ paths:
       tags:
         - Rides
       summary: List my rides (R4)
-      description: Role-scoped ride history. Riders see their rides; drivers see assigned rides.
+      description: |
+        Rider-only ride history, newest first. Drivers use `GET /drivers/me/rides`
+        (D7) for their assigned rides. Without `status`, the endpoint returns
+        terminal rides (`COMPLETED` and `CANCELLED`); an explicit status widens
+        the filter to any status. Rides include their rider, driver, and payment
+        records when available.
       operationId: listRides
       x-endpoint-id: R4
-      x-implementation-status: planned
-      x-required-role: RIDER/DRIVER
+      x-implementation-status: implemented
+      x-required-role: RIDER
       parameters:
         - name: status
           in: query
           required: false
+          description: Defaults to terminal rides (`COMPLETED` and `CANCELLED`).
           schema:
             $ref: '#/components/schemas/RideStatus'
         - $ref: '#/components/parameters/From'
@@ -939,13 +947,13 @@ paths:
         - name: sort
           in: query
           required: false
-          description: Allowed fields are `requestedAt`, `createdAt`, and `status`; append `:asc` or `:desc` for direction.
+          description: Allowed fields are `requestedAt`, `createdAt`, and `status`; append `:asc` or `:desc` for direction. Defaults to `requestedAt:desc`.
           schema:
             type: string
             example: requestedAt:desc
       responses:
         '200':
-          description: Paginated role-scoped ride history.
+          description: Paginated rider ride history.
           content:
             application/json:
               schema:
@@ -1233,6 +1241,39 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /rides/{rideId}/nearby-drivers:
+    get:
+      tags:
+        - Rides
+      summary: List available drivers near the pickup (R18)
+      description: |
+        Returns up to 20 online, available drivers within 3 km of the ride's
+        pickup while the ride is `REQUESTED`. Drivers whose location is older
+        than 2 minutes are ignored. The rider home view polls about every 10
+        seconds while searching. The response contains only anonymous driver
+        locations.
+      operationId: getRideNearbyDrivers
+      x-endpoint-id: R18
+      x-implementation-status: implemented
+      x-required-role: RIDER
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      responses:
+        '200':
+          description: Nearby available driver locations, nearest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NearbyDriversResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /rides/{rideId}/start:
     post:
       tags:
@@ -1274,7 +1315,9 @@ paths:
         Completes an in-progress ride assigned to the caller. The accepted offer
         (`estimatedFare`) is used as `finalFare`; actual distance and duration are
         recorded for reporting. Creates the payment record, increments the
-        driver's total rides, and restores availability.
+        driver's total rides, and restores availability. Cash payments are
+        settled as `SUCCEEDED` with `processedAt` set to the completion time;
+        Stripe payments remain `PENDING` until card processing is implemented.
       operationId: completeRide
       x-endpoint-id: R8
       x-implementation-status: implemented
@@ -2703,6 +2746,39 @@ components:
           allOf:
             - $ref: '#/components/schemas/DriverLocation'
 
+    NearbyDriverLocation:
+      type: object
+      required:
+        - driverId
+        - latitude
+        - longitude
+        - updatedAt
+      properties:
+        driverId:
+          type: string
+          format: uuid
+        latitude:
+          type: number
+          format: double
+          example: 30.0444196
+        longitude:
+          type: number
+          format: double
+          example: 31.2357116
+        updatedAt:
+          type: string
+          format: date-time
+
+    NearbyDriversResponse:
+      type: object
+      required:
+        - drivers
+      properties:
+        drivers:
+          type: array
+          items:
+            $ref: '#/components/schemas/NearbyDriverLocation'
+
     RideOfferWindow:
       type: object
       required:
@@ -2893,6 +2969,7 @@ components:
         - status
         - pickup
         - dropoff
+        - route
         - estimatedDistance
         - estimatedDuration
         - estimatedFare
@@ -2932,6 +3009,31 @@ components:
           $ref: '#/components/schemas/Place'
         dropoff:
           $ref: '#/components/schemas/Place'
+        route:
+          type: object
+          nullable: true
+          description: >
+            Persisted driving route in GeoJSON `LineString` form, or `null` when
+            routing was unavailable when the ride was requested.
+          required:
+            - type
+            - coordinates
+          properties:
+            type:
+              type: string
+              enum:
+                - LineString
+            coordinates:
+              type: array
+              minItems: 2
+              description: Coordinates in `[longitude, latitude]` order.
+              items:
+                type: array
+                minItems: 2
+                maxItems: 2
+                items:
+                  type: number
+                  format: double
         estimatedDistance:
           type: string
           pattern: '^\d+\.\d{2}$'

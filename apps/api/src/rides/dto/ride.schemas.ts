@@ -61,9 +61,29 @@ export const declineRideOfferSchema = z.object({
   reason: z.enum(["REJECTED", "EXPIRED"]),
 });
 
+const isoDateTime = z.iso.datetime({ offset: true });
+
+export const rideHistoryQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  status: z
+    .enum(["REQUESTED", "ACCEPTED", "IN_PROGRESS", "COMPLETED", "CANCELLED"])
+    .optional(),
+  from: isoDateTime.optional(),
+  to: isoDateTime.optional(),
+  sort: z
+    .string()
+    .regex(
+      /^(requestedAt|createdAt|status)(:(asc|desc))?$/,
+      "Sort must be requestedAt, createdAt, or status, optionally followed by :asc or :desc",
+    )
+    .default("requestedAt:desc"),
+});
+
 export type EstimateRideInput = z.infer<typeof estimateRideSchema>;
 export type CreateRideInput = z.infer<typeof createRideSchema>;
 export type AcceptRideInput = z.infer<typeof acceptRideSchema>;
 export type UpdateRideFareInput = z.infer<typeof updateRideFareSchema>;
 export type CompleteRideInput = z.infer<typeof completeRideSchema>;
 export type DeclineRideOfferInput = z.infer<typeof declineRideOfferSchema>;
+export type RideHistoryQuery = z.infer<typeof rideHistoryQuerySchema>;

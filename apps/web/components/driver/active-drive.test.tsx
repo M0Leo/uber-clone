@@ -7,6 +7,7 @@ import type {
   Ride,
   RideCompletionResponse,
   RidePayment,
+  RouteGeometry,
 } from "@/lib/ride-types"
 import { ActiveDrive } from "./active-drive"
 
@@ -18,6 +19,7 @@ const {
   completeMutateAsyncMock,
   locationMock,
   refreshLocationMock,
+  rideMapPropsMock,
 } = vi.hoisted(() => ({
   pushMock: vi.fn(),
   activeRideQueryMock: vi.fn(),
@@ -26,6 +28,7 @@ const {
   completeMutateAsyncMock: vi.fn(),
   locationMock: vi.fn(),
   refreshLocationMock: vi.fn(),
+  rideMapPropsMock: vi.fn(),
 }))
 
 vi.mock("next/navigation", () => ({
@@ -37,7 +40,10 @@ vi.mock("next/navigation", () => ({
 }))
 
 vi.mock("@/components/app/ride-map", () => ({
-  RideMap: () => <div data-testid="ride-map" />,
+  RideMap: (props: unknown) => {
+    rideMapPropsMock(props)
+    return <div data-testid="ride-map" />
+  },
 }))
 
 vi.mock("@/components/driver/driver-location-context", () => ({
@@ -64,6 +70,14 @@ vi.mock("@/hooks/use-rides", () => ({
 }))
 
 const now = "2026-11-05T10:00:00.000Z"
+const route: RouteGeometry = {
+  type: "LineString",
+  coordinates: [
+    [31.2357, 30.0444],
+    [31.2427, 30.0535],
+    [31.2497, 30.0626],
+  ],
+}
 
 function ride(overrides: Partial<Ride> = {}): Ride {
   return {
@@ -81,6 +95,7 @@ function ride(overrides: Partial<Ride> = {}): Ride {
       longitude: 31.2497,
       address: "Ramses Station, Cairo",
     },
+    route,
     estimatedDistance: "5.25",
     estimatedDuration: 18,
     estimatedFare: "120.00",
@@ -139,7 +154,7 @@ function payment(overrides: Partial<RidePayment> = {}): RidePayment {
     commission: "24.00",
     driverEarnings: "96.00",
     method: "CASH",
-    status: "PENDING",
+    status: "SUCCEEDED",
     stripePaymentIntentId: null,
     failureReason: null,
     processedAt: null,
@@ -183,6 +198,7 @@ beforeEach(() => {
   completeMutateAsyncMock.mockReset()
   locationMock.mockReset()
   refreshLocationMock.mockReset()
+  rideMapPropsMock.mockReset()
 
   activeRideQueryMock.mockReturnValue({
     data: { ride: null },
@@ -206,6 +222,14 @@ describe("driver active ride page", () => {
 })
 
 describe("ActiveDrive", () => {
+  it("passes the persisted ride route to the map", () => {
+    render(<ActiveDrive ride={ride()} />)
+
+    expect(rideMapPropsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ route })
+    )
+  })
+
   it("shows pickup actions for an accepted ride without arrival", () => {
     render(<ActiveDrive ride={ride()} />)
 
@@ -345,7 +369,7 @@ describe("ActiveDrive", () => {
     expect(screen.getByText(/final fare/i)).toBeVisible()
     expect(screen.getByText(/commission/i)).toBeVisible()
     expect(screen.getByText(/your earnings/i)).toBeVisible()
-    expect(screen.getByText("PENDING")).toBeVisible()
+    expect(screen.getByText("SUCCEEDED")).toBeVisible()
     expect(screen.getByText(/EGP 120\.00/)).toBeVisible()
     expect(screen.getByText(/EGP 24\.00/)).toBeVisible()
     expect(screen.getByText(/EGP 96\.00/)).toBeVisible()

@@ -42,9 +42,41 @@ export interface RideRequestSummary {
   requestedAt: string
 }
 
-export interface Paginated<T> {
-  data: T[]
-  meta: { page: number; limit: number; total: number; totalPages: number }
+export type { PageMeta, Paginated } from "./api-types"
+
+export type EarningsGranularity = "day" | "week" | "month"
+
+export interface DriverRidesQuery {
+  page?: number
+  limit?: number
+  status?: import("./ride-types").RideStatus
+  from?: string
+  to?: string
+  sort?: string
+}
+
+export interface EarningsQuery {
+  from?: string
+  to?: string
+  granularity?: EarningsGranularity
+  status?: import("./ride-types").PaymentStatus
+}
+
+export interface EarningsTotals {
+  gross: string
+  commission: string
+  net: string
+  rides: number
+}
+
+export interface EarningsPeriod extends EarningsTotals {
+  periodStart: string
+}
+
+export interface EarningsSummary {
+  currency: string
+  totals: EarningsTotals
+  series: EarningsPeriod[]
 }
 
 export interface CreateDriverProfileInput {

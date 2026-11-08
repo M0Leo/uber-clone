@@ -24,9 +24,52 @@ export function formatWholeEgp(value: string | number): string {
   return String(Math.max(0, Math.round(amount)))
 }
 
+export function formatMoney(value: string | number, currency: string): string {
+  const amount = Number(value)
+  const safeAmount = Number.isFinite(amount) ? amount : 0
+
+  return `${currency || "EGP"} ${safeAmount.toFixed(2)}`
+}
+
+export function formatRideDate(value: string): string {
+  const date = new Date(value)
+
+  if (Number.isNaN(date.getTime())) {
+    return "Unknown date"
+  }
+
+  return new Intl.DateTimeFormat("en", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date)
+}
+
+export function formatEarningsPeriod(
+  value: string,
+  granularity: "day" | "week" | "month"
+): string {
+  const date = new Date(value)
+
+  if (Number.isNaN(date.getTime())) {
+    return "Unknown period"
+  }
+
+  const label = new Intl.DateTimeFormat("en", {
+    month: "short",
+    day: granularity === "month" ? undefined : "numeric",
+    year: granularity === "month" ? "numeric" : undefined,
+    timeZone: "UTC",
+  }).format(date)
+
+  return granularity === "week" ? `Week of ${label}` : label
+}
+
 export function formatUpdatedAgo(
   updatedAt: string,
-  now: number = Date.now(),
+  now: number = Date.now()
 ): string {
   const updated = new Date(updatedAt).getTime()
 

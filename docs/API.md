@@ -6,10 +6,12 @@ It has two parts:
 - **Implemented** — authentication, profile management, the driver workspace
   (profile, status, location, nearby requests, ride history, earnings, and
   ratings), vehicle registration/management, rider fare estimates, ride
-  requests, fare updates, cancellation, active-ride lookup, per-driver offers,
-  the driver accept/arrive/start/complete lifecycle, and rider polling of the
-  assigned driver's live location, matching the code today.
-- **Planned** — ride history/details and tracking, payments, ratings, and
+  requests, fare updates, cancellation, active-ride lookup, rider ride history,
+  per-driver offers, the driver accept/arrive/start/complete lifecycle, cash
+  settlement on completion, rider polling of the assigned driver's live
+  location, and nearby-driver visibility while matching, matching the code
+  today.
+- **Planned** — ride details and tracking, card payment processing, ratings, and
   administration. These endpoints are the implementation backlog.
 
 Each endpoint lists its role, request/response contract, state transitions, and
@@ -170,6 +172,7 @@ details:
 | `GET` | `/drivers/:driverId/ratings` | Bearer | Public driver ratings |
 | `POST` | `/rides/estimate` | `RIDER` | Estimate fare, distance, and duration |
 | `POST` | `/rides` | `RIDER` | Request a ride |
+| `GET` | `/rides` | `RIDER` | Paginated rider ride history |
 | `GET` | `/rides/active` | `RIDER`/`DRIVER` | Get the current active ride |
 | `PATCH` | `/rides/:rideId/fare` | `RIDER` | Update the offered fare while searching |
 | `POST` | `/rides/:rideId/cancel` | `RIDER` | Cancel an unstarted ride |
@@ -178,8 +181,9 @@ details:
 | `POST` | `/rides/:rideId/accept` | `DRIVER` | Accept a ride |
 | `POST` | `/rides/:rideId/arrive` | `DRIVER` | Mark arrival at pickup |
 | `POST` | `/rides/:rideId/start` | `DRIVER` | Start the trip |
-| `POST` | `/rides/:rideId/complete` | `DRIVER` | Complete the trip and create payment |
+| `POST` | `/rides/:rideId/complete` | `DRIVER` | Complete the trip and settle payment |
 | `GET` | `/rides/:rideId/driver-location` | `RIDER` | Poll the assigned driver's live location |
+| `GET` | `/rides/:rideId/nearby-drivers` | `RIDER` | List available drivers near the pickup while searching |
 
 > "Public" routes still accept and ignore an access token. "Bearer" routes
 > require `Authorization: Bearer <accessToken>`.
@@ -612,6 +616,7 @@ A trip requested by a rider and fulfilled by an optional driver.
 | `dropoffLatitude` | `Decimal` | `@db.Decimal(10, 8)` | |
 | `dropoffLongitude` | `Decimal` | `@db.Decimal(11, 8)` | |
 | `dropoffAddress` | `String` | Required | |
+| `routeGeometry` | `Json?` | JSONB | GeoJSON `LineString` persisted when the ride is requested |
 | `estimatedDistance` | `Decimal` | `@db.Decimal(10, 2)` | |
 | `estimatedDuration` | `Int` | Required | Minutes |
 | `estimatedFare` | `Decimal` | `@db.Decimal(10, 2)` | |
@@ -827,6 +832,11 @@ type Place = {
   address: string; // 1-500 chars
 };
 
+type RouteGeometry = {
+  type: "LineString";
+  coordinates: [number, number][]; // [longitude, latitude]
+};
+
 type PageMeta = {
   page: number;
   limit: number;
@@ -902,6 +912,7 @@ type Ride = {
   status: "REQUESTED" | "ACCEPTED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
   pickup: Place;
   dropoff: Place;
+  route: RouteGeometry | null; // persisted at request time
   estimatedDistance: string;
   estimatedDuration: number;
   estimatedFare: string;
@@ -1009,21 +1020,22 @@ type Rating = {
 | R1 | `POST` | `/rides/estimate` | `RIDER` | Fare/distance estimate |
 | R2 | `POST` | `/rides` | `RIDER` | Request a ride |
 | R3 | `GET` | `/rides/active` | `RIDER`/`DRIVER` | Current active ride, if any |
+| R4 | `GET` | `/rides` | `RIDER` | Rider ride history |
 | R6 | `POST` | `/rides/:rideId/accept` | `DRIVER` | Accept a ride |
 | R7 | `POST` | `/rides/:rideId/start` | `DRIVER` | Start the trip |
-| R8 | `POST` | `/rides/:rideId/complete` | `DRIVER` | Complete the trip and create payment |
+| R8 | `POST` | `/rides/:rideId/complete` | `DRIVER` | Complete the trip and settle payment |
 | R9 | `POST` | `/rides/:rideId/cancel` | `RIDER` | Cancel an unstarted ride |
 | R13 | `PATCH` | `/rides/:rideId/fare` | `RIDER` | Update the offered fare |
 | R14 | `POST` | `/rides/:rideId/offer` | `DRIVER` | Open or reuse a 15-second offer window |
 | R15 | `POST` | `/rides/:rideId/decline` | `DRIVER` | Decline or expire a ride offer |
 | R16 | `POST` | `/rides/:rideId/arrive` | `DRIVER` | Mark arrival at pickup |
 | R17 | `GET` | `/rides/:rideId/driver-location` | `RIDER` | Poll the assigned driver's live location |
+| R18 | `GET` | `/rides/:rideId/nearby-drivers` | `RIDER` | List available drivers near the pickup while searching |
 
 #### Planned
 
 | ID | Method | Path | Role | Purpose |
 | --- | --- | --- | --- | --- |
-| R4 | `GET` | `/rides` | `RIDER`/`DRIVER` | Role-scoped ride history |
 | R5 | `GET` | `/rides/:rideId` | Participant | Ride details |
 | R10 | `GET` | `/rides/:rideId/tracking` | Participant | Driver location and ETA |
 | R11 | `POST` | `/rides/:rideId/rating` | `RIDER` | Rate the driver |
@@ -1250,8 +1262,10 @@ Earnings derived from `Payment.driverEarnings`, `commission`, and `amount`.
 }
 ```
 
-Totals are computed from `SUCCEEDED` payments by default. Payouts are not part
-of this contract yet.
+Totals are computed from `SUCCEEDED` payments by default. Cash payments settle
+as `SUCCEEDED` when the driver completes the trip, with `processedAt` set to the
+completion time; Stripe payments remain `PENDING` until card processing is
+implemented. Payouts are not part of this contract yet.
 
 ---
 
@@ -1491,15 +1505,24 @@ or `{ "ride": Ride }`. `RIDER` is scoped by `riderId`; `DRIVER` by `driverId`.
 
 #### R4 — `GET /rides`
 
-**Role:** `RIDER`/`DRIVER` · **Status:** Planned
+**Role:** `RIDER` · **Status:** Implemented
 
-Role-scoped history. Riders see rides they requested; drivers see rides assigned
-to them. Admins use `GET /admin/rides` instead.
+Rider-only ride history, newest first. Drivers use D7 for their assigned rides.
+Admins will use `GET /admin/rides` instead.
 
-**Query:** `status`, `from`, `to`, `page`, `limit`,
-`sort=requestedAt|createdAt|status`.
+**Query**
 
-**Response — `200 OK`** — `Paginated<Ride>`.
+| Parameter | Type | Required | Rules |
+| --- | --- | --- | --- |
+| `status` | `RideStatus` | No | Defaults to terminal rides: `COMPLETED` and `CANCELLED`. An explicit status widens the filter to any status. |
+| `from` | ISO-8601 timestamp | No | Inclusive lower bound on `requestedAt` |
+| `to` | ISO-8601 timestamp | No | Inclusive upper bound on `requestedAt` |
+| `page` | integer | No | Default `1` |
+| `limit` | integer | No | Default `20`; maximum `100` |
+| `sort` | string | No | `requestedAt`, `createdAt`, or `status`, optionally suffixed with `:asc` or `:desc`; default `requestedAt:desc` |
+
+**Response — `200 OK`** — `Paginated<Ride>`. Each ride includes its `rider`,
+`driver`, and `payment` records when available.
 
 ---
 
@@ -1591,7 +1614,10 @@ Complete the trip and create the payment record.
   rider's price. Actual distance and duration are recorded for reporting.
 - Creates one `Payment` with `method` from the ride, `amount = finalFare`,
   `commission = amount × COMMISSION_RATE`, and
-  `driverEarnings = amount − commission`. Initial payment status is `PENDING`.
+  `driverEarnings = amount − commission`.
+- Cash is collected at completion, so a `CASH` payment is created as
+  `SUCCEEDED` with `processedAt` equal to `completedAt`. A `STRIPE` payment is
+  created as `PENDING`; card processing and webhook capture remain planned.
 - Increments `Driver.totalRides` and restores
   `Driver.isAvailable = Driver.isOnline`.
 - Sets `completedAt`.
@@ -1770,6 +1796,37 @@ can show a stale warning when `updatedAt` is older than 30 seconds.
 
 **Errors:** `404 RIDE_NOT_FOUND` when the ride is not owned by the caller, is
 still `REQUESTED`, or is terminal.
+
+---
+
+#### R18 — `GET /rides/:rideId/nearby-drivers`
+
+**Role:** Rider owner · **Status:** Implemented
+
+Returns up to 20 online, available drivers within 3 km of the ride's pickup
+while the ride is `REQUESTED`. Drivers with a location older than 2 minutes are
+ignored. The rider home view polls about every 10 seconds while searching.
+
+Only anonymous location data is returned; driver names, contact details, and
+vehicle information are not exposed.
+
+**Response — `200 OK`**
+
+```json
+{
+  "drivers": [
+    {
+      "driverId": "…",
+      "latitude": 30.0512,
+      "longitude": 31.2411,
+      "updatedAt": "2026-11-08T10:25:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `404 RIDE_NOT_FOUND` when the ride is not owned by the caller or is
+no longer `REQUESTED`.
 
 ---
 
@@ -2352,12 +2409,12 @@ implementation. The current document makes the assumption noted in each row.
 | User / auth | `User` | 7 — `/auth/*` | — |
 | Driver | `Driver` | 11 — D1–D11 | — |
 | Vehicle | `Vehicle` | 4 — V1–V4 | — |
-| Ride | `Ride`, `RideOffer` | 12 — R1–R3, R6–R9, R13–R17 | 5 — R4, R5, R10–R12 |
+| Ride | `Ride`, `RideOffer` | 14 — R1–R4, R6–R9, R13–R18 | 4 — R5, R10–R12 |
 | Payment | `Payment` | No | 7 — P1–P7 |
 | Rating | `ratings` | D9, D11 | R11, R12 |
 | Admin | all | No | 16 — AD1–AD16 |
 
-**35 endpoints are implemented and 28 are planned.**
+**37 endpoints are implemented and 27 are planned.**
 
 Supporting pieces that already exist for future routes:
 
@@ -2430,8 +2487,10 @@ self-hosted or commercial OSRM endpoint for production use.
 - **Ride estimates use routing with a straight-line fallback.** R1 calls an
   OSRM-compatible provider for distance, duration, and route geometry. If the
   provider is unavailable, it falls back to haversine distance and
-  `AVERAGE_SPEED_KMH`, and returns `route: null`. Request expiry is lazy (there
-  is no background worker), and `Idempotency-Key` is not enforced yet.
+  `AVERAGE_SPEED_KMH`, and returns `route: null`. R2 persists the same
+  successful geometry on the ride so later reads do not call the provider
+  again. Request expiry is lazy (there is no background worker), and
+  `Idempotency-Key` is not enforced yet.
 - **Migrations contain drift.** Migration
   `20261025005940_init` added `MATCHING`, `DRIVER_ARRIVING`, `ARRIVED`, and
   `EXPIRED` to the PostgreSQL `RideStatus` enum, but the current

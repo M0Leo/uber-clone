@@ -2,18 +2,19 @@
 
 import { useState, type FormEvent } from "react"
 import { useRouter } from "next/navigation"
-import { ArrowRight, Clock, MapPin, Navigation } from "lucide-react"
+import { ArrowRight, MapPin, Navigation } from "lucide-react"
 
 import { ActiveRideCard } from "@/components/app/active-ride-card"
-import { AppHeader } from "@/components/app/app-header"
 import { DriverLocationStatus } from "@/components/app/driver-location-status"
 import { PlaceSearch } from "@/components/app/place-search"
+import { RecentRidesCard } from "@/components/rider/recent-rides-card"
 import { RideMap } from "@/components/app/ride-map"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { useMapPlacePicker } from "@/hooks/use-map-place-picker"
 import {
   useActiveRide,
+  useNearbyDrivers,
   useRideEstimate,
   useRiderDriverLocation,
 } from "@/hooks/use-rides"
@@ -29,6 +30,7 @@ export default function HomePage() {
   const activeRideQuery = useActiveRide()
   const activeRide = activeRideQuery.data?.ride ?? null
   const driverLocationQuery = useRiderDriverLocation(activeRide)
+  const nearbyDriversQuery = useNearbyDrivers(activeRide)
   const showDriverLocation =
     activeRide?.status === "ACCEPTED" || activeRide?.status === "IN_PROGRESS"
   const driverLocation = showDriverLocation
@@ -87,8 +89,6 @@ export default function HomePage() {
 
   return (
     <div className="min-h-svh bg-background">
-      <AppHeader />
-
       <main className="mx-auto w-full max-w-6xl px-5 py-8 sm:px-8 sm:py-10">
         <div className="mb-6 sm:mb-8">
           <p className="text-sm text-muted-foreground">Welcome back,</p>
@@ -223,6 +223,7 @@ export default function HomePage() {
               dropoff={mapDropoff}
               route={mapRoute}
               driverLocation={driverLocation}
+              nearbyDrivers={nearbyDriversQuery.data?.drivers}
               activeTarget={activeTarget}
               onActiveTargetChange={setActiveTarget}
               onMapClick={canPickOnMap ? handleMapClick : undefined}
@@ -230,19 +231,7 @@ export default function HomePage() {
             />
           </section>
 
-          <Card className="order-3 flex h-full flex-col rounded-2xl p-6 lg:col-start-1 lg:row-start-2">
-            <h2 className="font-semibold">Recent rides</h2>
-
-            <div className="flex flex-1 flex-col items-center justify-center py-8 text-center">
-              <div className="mb-3 grid size-10 place-items-center rounded-full bg-muted text-muted-foreground">
-                <Clock aria-hidden="true" className="size-4" />
-              </div>
-              <p className="text-sm font-medium">No rides yet</p>
-              <p className="mt-1 max-w-56 text-sm text-muted-foreground">
-                Your ride history will appear here after your first trip.
-              </p>
-            </div>
-          </Card>
+          <RecentRidesCard className="order-3 lg:col-start-1 lg:row-start-2" />
         </div>
       </main>
     </div>

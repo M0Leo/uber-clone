@@ -2,12 +2,14 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { CarFront, UserRound } from "lucide-react"
+import { Banknote, CarFront, History, UserRound } from "lucide-react"
 import { isNavItemActive } from "@/lib/navigation"
 import { cn } from "@/lib/utils"
 
 const navigation = [
   { href: "/driver", label: "Drive", icon: CarFront },
+  { href: "/driver/earnings", label: "Earnings", icon: Banknote },
+  { href: "/driver/history", label: "History", icon: History },
   { href: "/driver/profile", label: "Profile", icon: UserRound },
 ]
 
@@ -30,7 +32,7 @@ export function DriverBottomNav() {
               href={item.href}
               aria-current={isActive ? "page" : undefined}
               className={cn(
-                "flex min-w-24 flex-col items-center justify-center gap-1 rounded-xl px-3 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
+                "flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-xl px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none",
                 isActive && "text-foreground"
               )}
             >

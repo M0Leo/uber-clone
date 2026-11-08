@@ -68,6 +68,11 @@ export interface Place {
   address: string;
 }
 
+export interface RouteGeometry {
+  type: "LineString";
+  coordinates: [number, number][];
+}
+
 export interface Payment {
   id: string;
   rideId: string;
@@ -93,6 +98,7 @@ export interface Ride {
   status: RideStatus;
   pickup: Place;
   dropoff: Place;
+  route: RouteGeometry | null;
   estimatedDistance: string;
   estimatedDuration: number;
   estimatedFare: string;
