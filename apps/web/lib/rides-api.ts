@@ -14,7 +14,6 @@ import type {
   RideOfferWindow,
   UpdateRideFareInput,
 } from "./ride-types"
-
 function rideHistoryQuery(query: RideHistoryQuery): string {
   const params = new URLSearchParams()
 
@@ -80,6 +79,13 @@ export const ridesApi = {
     })
   },
 
+  retryDispatch(rideId: string, token: string) {
+    return apiRequest<ActiveRideResponse>(`/rides/${rideId}/retry-dispatch`, {
+      method: "POST",
+      token,
+    })
+  },
+
   declineOffer(rideId: string, reason: "REJECTED" | "EXPIRED", token: string) {
     return apiRequest<void>(`/rides/${rideId}/decline`, {
       method: "POST",
@@ -88,7 +94,7 @@ export const ridesApi = {
     })
   },
 
-  accept(rideId: string, input: { expectedFare?: number }, token: string) {
+  accept(rideId: string, input: { expectedFare: number }, token: string) {
     return apiRequest<Ride>(`/rides/${rideId}/accept`, {
       method: "POST",
       body: input,

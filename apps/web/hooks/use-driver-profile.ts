@@ -19,6 +19,8 @@ export const driverKeys = {
   all: ["driver"] as const,
   profile: (userId: string | null | undefined) =>
     ["driver", "profile", userId] as const,
+  offer: (userId: string | null | undefined) =>
+    ["driver", "offer", userId] as const,
   requests: (
     userId: string | null | undefined,
     latitude: number | null | undefined,

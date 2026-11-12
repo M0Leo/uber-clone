@@ -40,6 +40,19 @@ describe("ridesApi driver actions", () => {
     })
   })
 
+  it("retries dispatch for a ride", async () => {
+    const response = { ride: null }
+    requestMock.mockResolvedValueOnce(response)
+
+    const result = await ridesApi.retryDispatch("ride-1", "token")
+
+    expect(requestMock).toHaveBeenCalledWith("/rides/ride-1/retry-dispatch", {
+      method: "POST",
+      token: "token",
+    })
+    expect(result).toEqual(response)
+  })
+
   it("accepts a ride with the reviewed fare", async () => {
     await ridesApi.accept("ride-1", { expectedFare: 96 }, "token")
 

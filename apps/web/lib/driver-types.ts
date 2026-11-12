@@ -1,3 +1,5 @@
+import type { RideOfferPayload } from "@repo/shared"
+
 export type VehicleApprovalStatus = "PENDING" | "APPROVED" | "REJECTED"
 
 export interface DriverVehicle {
@@ -104,6 +106,12 @@ export interface RideRequestsQuery {
 export interface UpdateDriverStatusInput {
   isOnline?: boolean
   isAvailable?: boolean
+  latitude?: number
+  longitude?: number
+}
+
+export interface DriverOfferResponse {
+  offer: RideOfferPayload | null
 }
 
 export interface UpdateDriverLocationInput {

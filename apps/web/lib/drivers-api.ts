@@ -3,6 +3,7 @@ import type {
   CreateDriverProfileInput,
   DriverLocation,
   DriverProfile,
+  DriverOfferResponse,
   DriverRidesQuery,
   DriverVehicle,
   EarningsQuery,
@@ -90,6 +91,17 @@ function earningsQuery(query: EarningsQuery): string {
 export const driversApi = {
   profile(token: string) {
     return apiRequest<DriverProfile>("/drivers/me", { token })
+  },
+
+  currentOffer(token: string) {
+    return apiRequest<DriverOfferResponse>("/drivers/me/offer", { token })
+  },
+
+  heartbeat(token: string) {
+    return apiRequest<{ status: string }>("/drivers/me/heartbeat", {
+      method: "POST",
+      token,
+    })
   },
 
   createProfile(input: CreateDriverProfileInput, token: string) {

@@ -90,6 +90,43 @@ describe("driversApi", () => {
     )
   })
 
+  it("loads the driver's current dispatch offer", async () => {
+    const response = {
+      offer: {
+        rideId: "ride-1",
+        fare: "96.00",
+        pickup: { latitude: 30.05, longitude: 31.23, address: "Tahrir Square" },
+        dropoff: { latitude: 30.09, longitude: 31.33, address: "City Stars" },
+        estimatedDistance: "8.40",
+        estimatedDuration: 22,
+        distanceToPickupKm: 1.2,
+        requestedAt: "2026-11-12T10:00:00.000Z",
+        shownAt: "2026-11-12T10:00:01.000Z",
+        expiresAt: "2026-11-12T10:00:31.000Z",
+      },
+    }
+    requestMock.mockResolvedValueOnce(response)
+
+    const result = await driversApi.currentOffer("token")
+
+    expect(requestMock).toHaveBeenCalledWith("/drivers/me/offer", {
+      token: "token",
+    })
+    expect(result).toEqual(response)
+  })
+
+  it("sends the driver heartbeat", async () => {
+    requestMock.mockResolvedValueOnce({ status: "ok" })
+
+    const result = await driversApi.heartbeat("token")
+
+    expect(requestMock).toHaveBeenCalledWith("/drivers/me/heartbeat", {
+      method: "POST",
+      token: "token",
+    })
+    expect(result).toEqual({ status: "ok" })
+  })
+
   it("creates and updates the driver vehicle", async () => {
     const vehicle = {
       make: "Toyota",
