@@ -646,39 +646,27 @@ export class RidesService {
     rideId: string,
     reason: DeclineRideOfferInput["reason"],
   ): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      const driver = await this.requireDriverId(tx, userId);
-      const ride = await tx.ride.findUnique({
-        where: { id: rideId },
-        select: { id: true, estimatedFare: true },
-      });
+    const driver = await this.requireDriverId(this.prisma, userId);
+    const offer = await this.prisma.rideOffer.findUnique({
+      where: { rideId_driverId: { rideId, driverId: driver.id } },
+      select: { id: true, resolution: true },
+    });
 
-      if (!ride) {
-        throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
-      }
+    if (!offer) {
+      throw new DomainException(
+        404,
+        "RIDE_OFFER_NOT_FOUND",
+        "Ride offer not found",
+      );
+    }
 
-      const offer = await tx.rideOffer.findUnique({
-        where: {
-          rideId_driverId: { rideId, driverId: driver.id },
-        },
-      });
+    const resolved = await this.dispatch.resolveOffer(offer.id, reason);
+    if (!resolved) {
+      return;
+    }
 
-      if (!offer) {
-        throw new DomainException(
-          404,
-          "RIDE_OFFER_NOT_FOUND",
-          "Ride offer not found",
-        );
-      }
-
-      if (offer.resolution || !offer.fareAtOffer.equals(ride.estimatedFare)) {
-        return;
-      }
-
-      await tx.rideOffer.update({
-        where: { id: offer.id },
-        data: { resolution: reason, resolvedAt: new Date() },
-      });
+    void this.dispatch.dispatchRide(rideId).catch((error) => {
+      this.logger.error(`Dispatch after decline failed for ride ${rideId}`, error);
     });
   }
 

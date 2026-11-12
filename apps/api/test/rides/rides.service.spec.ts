@@ -217,6 +217,9 @@ function createService() {
       findUnique: jest.fn(),
       findMany: jest.fn(),
     },
+    rideOffer: {
+      findUnique: jest.fn(),
+    },
   };
   const config = {
     get: jest.fn((key: string) => {
@@ -237,6 +240,7 @@ function createService() {
   };
   const dispatch = {
     dispatchRide: jest.fn().mockResolvedValue(undefined),
+    resolveOffer: jest.fn().mockResolvedValue(true),
   };
   const presence = {
     acceptOffer: jest.fn().mockResolvedValue(undefined),
@@ -1131,56 +1135,116 @@ describe("RidesService driver actions", () => {
       expect(tx.rideOffer.findUnique).not.toHaveBeenCalled();
     });
 
-    it("marks a rejected offer as resolved", async () => {
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(driverRow());
-      tx.ride.findUnique.mockResolvedValue(
-        rideRow({ status: "REQUESTED", driverId: null, acceptedAt: null }),
+    it("declineOffer marks a rejected offer, releases the claim, and starts the next dispatch", async () => {
+      const { prisma, service, dispatch } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      prisma.rideOffer.findUnique.mockResolvedValue(
+        offerRow({ resolution: null }),
       );
-      tx.rideOffer.findUnique.mockResolvedValue(offerRow());
 
       await driverActions(service).declineOffer("user-1", "ride-1", "REJECTED");
 
-      expect(tx.rideOffer.update).toHaveBeenCalledWith({
-        where: { id: "offer-1" },
-        data: { resolution: "REJECTED", resolvedAt: expect.any(Date) },
+      expect(prisma.driver.findUnique).toHaveBeenCalledWith({
+        where: { userId: "user-1" },
+        select: { id: true, isOnline: true },
       });
+      expect(prisma.rideOffer.findUnique).toHaveBeenCalledWith({
+        where: {
+          rideId_driverId: { rideId: "ride-1", driverId: "driver-1" },
+        },
+        select: { id: true, resolution: true },
+      });
+      expect(dispatch.resolveOffer).toHaveBeenCalledTimes(1);
+      expect(dispatch.resolveOffer).toHaveBeenCalledWith("offer-1", "REJECTED");
+      expect(dispatch.dispatchRide).toHaveBeenCalledTimes(1);
+      expect(dispatch.dispatchRide).toHaveBeenCalledWith("ride-1");
     });
 
-    it("does not hide a newer fare when declining an old offer", async () => {
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(driverRow());
-      tx.ride.findUnique.mockResolvedValue(
-        rideRow({
-          status: "REQUESTED",
-          driverId: null,
-          acceptedAt: null,
-          estimatedFare: new Prisma.Decimal("120.00"),
-        }),
+    it("declineOffer is a no-op when the offer was already resolved", async () => {
+      const { prisma, service, dispatch } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      prisma.rideOffer.findUnique.mockResolvedValue(
+        offerRow({ resolution: "REJECTED" }),
       );
-      tx.rideOffer.findUnique.mockResolvedValue(offerRow());
+      dispatch.resolveOffer.mockResolvedValue(false);
 
-      await driverActions(service).declineOffer("user-1", "ride-1", "REJECTED");
+      await expect(
+        driverActions(service).declineOffer("user-1", "ride-1", "REJECTED"),
+      ).resolves.toBeUndefined();
 
-      expect(tx.rideOffer.update).not.toHaveBeenCalled();
+      expect(dispatch.resolveOffer).toHaveBeenCalledWith("offer-1", "REJECTED");
+      expect(dispatch.dispatchRide).not.toHaveBeenCalled();
     });
 
-    it("lets an offline driver decline an offer", async () => {
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(
-        driverRow({ isOnline: false, isAvailable: false }),
+    it("declineOffer returns RIDE_OFFER_NOT_FOUND for an unknown offer", async () => {
+      const { prisma, service, dispatch } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      prisma.rideOffer.findUnique.mockResolvedValue(null);
+
+      await expectDomainError(
+        driverActions(service).declineOffer("user-1", "ride-1", "REJECTED"),
+        "RIDE_OFFER_NOT_FOUND",
       );
-      tx.ride.findUnique.mockResolvedValue(
-        rideRow({ status: "REQUESTED", driverId: null, acceptedAt: null }),
-      );
-      tx.rideOffer.findUnique.mockResolvedValue(offerRow());
+      expect(dispatch.resolveOffer).not.toHaveBeenCalled();
+      expect(dispatch.dispatchRide).not.toHaveBeenCalled();
+    });
+
+    it("declineOffer passes EXPIRED through and starts the next dispatch", async () => {
+      const { prisma, service, dispatch } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      prisma.rideOffer.findUnique.mockResolvedValue(offerRow());
 
       await driverActions(service).declineOffer("user-1", "ride-1", "EXPIRED");
 
-      expect(tx.rideOffer.update).toHaveBeenCalledWith({
-        where: { id: "offer-1" },
-        data: { resolution: "EXPIRED", resolvedAt: expect.any(Date) },
-      });
+      expect(dispatch.resolveOffer).toHaveBeenCalledWith("offer-1", "EXPIRED");
+      expect(dispatch.dispatchRide).toHaveBeenCalledWith("ride-1");
+    });
+
+    it("declineOffer returns DRIVER_PROFILE_NOT_FOUND when the caller has no driver profile", async () => {
+      const { prisma, service, dispatch } = createService();
+      prisma.driver.findUnique.mockResolvedValue(null);
+
+      await expectDomainError(
+        driverActions(service).declineOffer("user-1", "ride-1", "REJECTED"),
+        "DRIVER_PROFILE_NOT_FOUND",
+      );
+      expect(prisma.rideOffer.findUnique).not.toHaveBeenCalled();
+      expect(dispatch.resolveOffer).not.toHaveBeenCalled();
+      expect(dispatch.dispatchRide).not.toHaveBeenCalled();
+    });
+
+    it("declineOffer lets an offline driver decline an offer", async () => {
+      const { prisma, service, dispatch } = createService();
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({ isOnline: false, isAvailable: false }),
+      );
+      prisma.rideOffer.findUnique.mockResolvedValue(offerRow());
+
+      await driverActions(service).declineOffer("user-1", "ride-1", "EXPIRED");
+
+      expect(dispatch.resolveOffer).toHaveBeenCalledWith("offer-1", "EXPIRED");
+      expect(dispatch.dispatchRide).toHaveBeenCalledWith("ride-1");
+    });
+
+    it("declineOffer logs a dispatch failure without rejecting the decline", async () => {
+      const errorSpy = jest
+        .spyOn(Logger.prototype, "error")
+        .mockImplementation(() => undefined);
+      const { prisma, service, dispatch } = createService();
+      const failure = new Error("redis unavailable");
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      prisma.rideOffer.findUnique.mockResolvedValue(offerRow());
+      dispatch.dispatchRide.mockRejectedValue(failure);
+
+      await expect(
+        driverActions(service).declineOffer("user-1", "ride-1", "REJECTED"),
+      ).resolves.toBeUndefined();
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(errorSpy).toHaveBeenCalledWith(
+        "Dispatch after decline failed for ride ride-1",
+        failure,
+      );
     });
   });
 
