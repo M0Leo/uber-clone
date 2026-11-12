@@ -88,7 +88,7 @@ export class VehiclesService {
         }),
         this.prisma.driver.update({
           where: { id: driver.id },
-          data: { isOnline: false, isAvailable: false },
+          data: { isOnline: false, isAvailable: false, status: "OFFLINE" },
         }),
       ]);
 
@@ -115,7 +115,7 @@ export class VehiclesService {
       this.prisma.vehicle.delete({ where: { driverId: driver.id } }),
       this.prisma.driver.update({
         where: { id: driver.id },
-        data: { isOnline: false, isAvailable: false },
+        data: { isOnline: false, isAvailable: false, status: "OFFLINE" },
       }),
     ]);
   }

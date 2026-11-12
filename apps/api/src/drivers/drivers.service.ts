@@ -180,11 +180,18 @@ export class DriversService {
       nextAvailable = false;
     }
 
+    const nextStatus = !nextOnline
+      ? "OFFLINE"
+      : nextAvailable
+        ? "IDLE"
+        : "BUSY";
+
     const updated = await this.prisma.driver.update({
       where: { userId },
       data: {
         isOnline: nextOnline,
         isAvailable: nextAvailable,
+        status: nextStatus,
       },
       include: driverProfileInclude,
     });
@@ -465,8 +472,9 @@ function mapDriverProfile(driver: DriverProfileRow): DriverProfile {
     id: driver.id,
     userId: driver.userId,
     licenseNumber: driver.licenseNumber,
-    isOnline: driver.isOnline,
-    isAvailable: driver.isAvailable,
+    status: driver.status,
+    isOnline: driver.status !== "OFFLINE",
+    isAvailable: driver.status === "IDLE",
     rating: driver.rating.toFixed(2),
     totalRides: driver.totalRides,
     currentLocation: mapLocation(driver),

@@ -228,7 +228,7 @@ describe("VehiclesService", () => {
       );
       expect(prisma.driver.update).toHaveBeenCalledWith({
         where: { id: "driver-1" },
-        data: { isOnline: false, isAvailable: false },
+        data: { isOnline: false, isAvailable: false, status: "OFFLINE" },
       });
       expect(prisma.$transaction).toHaveBeenCalled();
     });
@@ -329,7 +329,7 @@ describe("VehiclesService", () => {
       });
       expect(prisma.driver.update).toHaveBeenCalledWith({
         where: { id: "driver-1" },
-        data: { isOnline: false, isAvailable: false },
+        data: { isOnline: false, isAvailable: false, status: "OFFLINE" },
       });
       expect(prisma.$transaction).toHaveBeenCalled();
     });

@@ -39,12 +39,19 @@ function vehicleRow(overrides: Record<string, unknown> = {}) {
 }
 
 function driverRow(overrides: Record<string, unknown> = {}) {
+  const isOnline = (overrides.isOnline as boolean | undefined) ?? false;
+  const isAvailable = (overrides.isAvailable as boolean | undefined) ?? false;
+  const status =
+    (overrides.status as string | undefined) ??
+    (isOnline ? (isAvailable ? "IDLE" : "BUSY") : "OFFLINE");
+
   return {
     id: "driver-1",
     userId: "user-1",
     licenseNumber: "LIC-123",
-    isOnline: false,
-    isAvailable: false,
+    isOnline,
+    isAvailable,
+    status,
     rating: new Prisma.Decimal("4.80"),
     totalRides: 10,
     currentLatitude: null,
@@ -174,6 +181,7 @@ describe("DriversService", () => {
         id: "driver-1",
         userId: "user-1",
         licenseNumber: "LIC-123",
+        status: "OFFLINE",
         isOnline: false,
         isAvailable: false,
         rating: "4.80",
@@ -213,6 +221,36 @@ describe("DriversService", () => {
         role: "DRIVER",
       });
       expect(result.user).not.toHaveProperty("password");
+    });
+
+    it("derives online and available from the driver status", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({ status: "IDLE", isOnline: false, isAvailable: false }),
+      );
+
+      const profile = await service.getMyProfile("user-1");
+
+      expect(profile).toMatchObject({
+        status: "IDLE",
+        isOnline: true,
+        isAvailable: true,
+      });
+    });
+
+    it("derives online but unavailable from the busy status", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({ status: "BUSY", isOnline: false, isAvailable: true }),
+      );
+
+      const profile = await service.getMyProfile("user-1");
+
+      expect(profile).toMatchObject({
+        status: "BUSY",
+        isOnline: true,
+        isAvailable: false,
+      });
     });
 
     it("throws a not-found error when the profile is missing", async () => {
@@ -272,11 +310,14 @@ describe("DriversService", () => {
 
       const result = await service.updateStatus("user-1", { isOnline: true });
 
-      expect(result.isOnline).toBe(true);
-      expect(result.isAvailable).toBe(false);
+      expect(result).toMatchObject({
+        status: "BUSY",
+        isOnline: true,
+        isAvailable: false,
+      });
       expect(prisma.driver.update).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: { isOnline: true, isAvailable: false },
+          data: { isOnline: true, isAvailable: false, status: "BUSY" },
         }),
       );
     });
@@ -296,7 +337,7 @@ describe("DriversService", () => {
 
       expect(prisma.driver.update).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: { isOnline: false, isAvailable: false },
+          data: { isOnline: false, isAvailable: false, status: "OFFLINE" },
         }),
       );
     });
@@ -316,7 +357,7 @@ describe("DriversService", () => {
 
       expect(prisma.driver.update).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: { isOnline: true, isAvailable: false },
+          data: { isOnline: true, isAvailable: false, status: "BUSY" },
         }),
       );
     });

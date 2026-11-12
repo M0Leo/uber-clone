@@ -1,4 +1,6 @@
+import type { RideOfferPayload } from "@repo/shared";
 import type {
+  DriverStatus,
   PaymentMethod,
   PaymentStatus,
   RideStatus,
@@ -39,6 +41,7 @@ export interface DriverProfile {
   id: string;
   userId: string;
   licenseNumber: string;
+  status: DriverStatus;
   isOnline: boolean;
   isAvailable: boolean;
   rating: string;
@@ -46,6 +49,10 @@ export interface DriverProfile {
   currentLocation: DriverLocation | null;
   vehicle: ApiVehicle | null;
   user: ApiPublicUser;
+}
+
+export interface DriverOfferResponse {
+  offer: RideOfferPayload | null;
 }
 
 export interface DriverPublicProfile {
