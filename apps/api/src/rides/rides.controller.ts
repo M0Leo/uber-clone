@@ -98,6 +98,16 @@ export class RidesController {
     return this.ridesService.getNearbyDrivers(user.id, rideId);
   }
 
+  @Post(":rideId/retry-dispatch")
+  @HttpCode(HttpStatus.OK)
+  @Roles("RIDER")
+  retryDispatch(
+    @CurrentUser() user: AuthUser,
+    @Param("rideId", new ParseUUIDPipe()) rideId: string,
+  ): Promise<ActiveRideResponse> {
+    return this.ridesService.retryDispatch(user.id, rideId);
+  }
+
   @Post(":rideId/offer")
   @HttpCode(HttpStatus.OK)
   @Roles("DRIVER")

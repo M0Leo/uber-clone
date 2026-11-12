@@ -274,7 +274,7 @@ export class RidesService {
     rideId: string,
     dto: UpdateRideFareInput,
   ): Promise<Ride> {
-    const ride = await this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.ride.findFirst({
         where: { id: rideId, riderId: userId },
         select: { status: true },
@@ -294,7 +294,7 @@ export class RidesService {
 
       const updated = await tx.ride.updateMany({
         where: { id: rideId, riderId: userId, status: "REQUESTED" },
-        data: { estimatedFare: dto.fare.toFixed(2) },
+        data: { estimatedFare: dto.fare.toFixed(2), dispatchExhaustedAt: null },
       });
 
       if (updated.count === 0) {
@@ -305,17 +305,60 @@ export class RidesService {
         );
       }
 
-      return tx.ride.findUniqueOrThrow({
+      const offer = await tx.rideOffer.findFirst({
+        where: { rideId, resolution: null },
+        select: { id: true, driverId: true },
+      });
+
+      let releasedOfferDriverId: string | null = null;
+
+      if (offer) {
+        const resolved = await tx.rideOffer.updateMany({
+          where: { id: offer.id, resolution: null },
+          data: { resolution: "EXPIRED", resolvedAt: new Date() },
+        });
+
+        if (resolved.count > 0) {
+          releasedOfferDriverId = offer.driverId;
+        }
+      }
+
+      const ride = await tx.ride.findUniqueOrThrow({
         where: { id: rideId },
         include: driverRideInclude,
       });
+
+      return { ride, offerDriverId: releasedOfferDriverId };
     });
 
-    return mapRide(ride);
+    if (result.offerDriverId) {
+      try {
+        await this.presence.releaseOffer(result.offerDriverId, rideId);
+      } catch (error) {
+        this.logger.error(
+          `Offer release failed after changing fare for ride ${rideId}`,
+          error,
+        );
+      }
+
+      this.realtime.emitOfferClosed(result.offerDriverId, {
+        rideId,
+        reason: "FARE_CHANGED",
+      });
+    }
+
+    void this.dispatch.dispatchRide(rideId).catch((error) => {
+      this.logger.error(
+        `Dispatch after fare change failed for ride ${rideId}`,
+        error,
+      );
+    });
+
+    return mapRide(result.ride);
   }
 
   async cancelRide(userId: string, rideId: string): Promise<Ride> {
-    const ride = await this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.ride.findFirst({
         where: { id: rideId, riderId: userId },
         select: { status: true, driverId: true },
@@ -332,6 +375,32 @@ export class RidesService {
           "This ride can no longer be cancelled",
         );
       }
+
+      let assignedDriverId: string | null = null;
+      let driver: {
+        isOnline: boolean;
+        cityId: string | null;
+        currentLatitude: Prisma.Decimal | null;
+        currentLongitude: Prisma.Decimal | null;
+      } | null = null;
+
+      if (existing.status === "ACCEPTED" && existing.driverId) {
+        assignedDriverId = existing.driverId;
+        driver = await tx.driver.findUnique({
+          where: { id: existing.driverId },
+          select: {
+            isOnline: true,
+            cityId: true,
+            currentLatitude: true,
+            currentLongitude: true,
+          },
+        });
+      }
+
+      const offer = await tx.rideOffer.findFirst({
+        where: { rideId, resolution: null },
+        select: { id: true, driverId: true },
+      });
 
       const updated = await tx.ride.updateMany({
         where: {
@@ -354,27 +423,92 @@ export class RidesService {
         );
       }
 
-      if (existing.driverId) {
-        const driver = await tx.driver.findUnique({
-          where: { id: existing.driverId },
-          select: { isOnline: true },
+      let releasedOfferDriverId: string | null = null;
+
+      if (offer) {
+        const resolved = await tx.rideOffer.updateMany({
+          where: { id: offer.id, resolution: null },
+          data: { resolution: "EXPIRED", resolvedAt: new Date() },
         });
 
-        if (driver) {
-          await tx.driver.update({
-            where: { id: existing.driverId },
-            data: { isAvailable: driver.isOnline },
-          });
+        if (resolved.count > 0) {
+          releasedOfferDriverId = offer.driverId;
         }
       }
 
-      return tx.ride.findUniqueOrThrow({
+      if (assignedDriverId && driver?.isOnline) {
+        await tx.driver.update({
+          where: { id: assignedDriverId },
+          data: { status: "IDLE", isOnline: true, isAvailable: true },
+        });
+      }
+
+      const ride = await tx.ride.findUniqueOrThrow({
         where: { id: rideId },
         include: driverRideInclude,
       });
+
+      return {
+        ride,
+        offerDriverId: releasedOfferDriverId,
+        idleDriver:
+          assignedDriverId && driver?.isOnline
+            ? {
+                id: assignedDriverId,
+                cityId: driver.cityId,
+                currentLatitude: driver.currentLatitude,
+                currentLongitude: driver.currentLongitude,
+              }
+            : null,
+      };
     });
 
-    return mapRide(ride);
+    if (result.offerDriverId) {
+      try {
+        await this.presence.releaseOffer(result.offerDriverId, rideId);
+      } catch (error) {
+        this.logger.error(
+          `Offer release failed after cancelling ride ${rideId}`,
+          error,
+        );
+      }
+    }
+
+    if (
+      result.idleDriver &&
+      result.idleDriver.cityId &&
+      result.idleDriver.currentLatitude !== null &&
+      result.idleDriver.currentLongitude !== null
+    ) {
+      try {
+        await this.presence.setIdle(
+          result.idleDriver.id,
+          result.idleDriver.cityId,
+          result.idleDriver.currentLatitude.toNumber(),
+          result.idleDriver.currentLongitude.toNumber(),
+        );
+      } catch (error) {
+        this.logger.error(
+          `Presence cleanup failed after cancelling ride ${rideId} for driver ${result.idleDriver.id}`,
+          error,
+        );
+      }
+    }
+
+    if (result.offerDriverId) {
+      this.realtime.emitOfferClosed(result.offerDriverId, {
+        rideId,
+        reason: "RIDE_CANCELLED",
+      });
+    }
+
+    this.realtime.emitRideUpdated(
+      result.ride.riderId,
+      result.ride.driverId,
+      { rideId, status: "CANCELLED" },
+    );
+
+    return mapRide(result.ride);
   }
 
   async acceptRide(
@@ -781,7 +915,7 @@ export class RidesService {
     rideId: string,
     dto: CompleteRideInput,
   ): Promise<RideCompletionResponse> {
-    return this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx) => {
       const driver = await this.requireDriverId(tx, userId);
       const existing = await tx.ride.findUnique({
         where: { id: rideId },
@@ -863,7 +997,9 @@ export class RidesService {
         where: { id: driver.id },
         data: {
           totalRides: { increment: 1 },
-          isAvailable: driver.isOnline,
+          ...(driver.isOnline
+            ? { status: "IDLE", isOnline: true, isAvailable: true }
+            : { status: "OFFLINE", isOnline: false, isAvailable: false }),
         },
       });
 
@@ -872,8 +1008,37 @@ export class RidesService {
         include: driverRideInclude,
       });
 
-      return { ride: mapRide(ride), payment: mapPayment(payment) };
+      return { ride, payment, driver };
     });
+
+    if (
+      result.driver.isOnline &&
+      result.driver.cityId &&
+      result.driver.currentLatitude !== null &&
+      result.driver.currentLongitude !== null
+    ) {
+      try {
+        await this.presence.setIdle(
+          result.driver.id,
+          result.driver.cityId,
+          result.driver.currentLatitude.toNumber(),
+          result.driver.currentLongitude.toNumber(),
+        );
+      } catch (error) {
+        this.logger.error(
+          `Presence cleanup failed after completing ride ${rideId} for driver ${result.driver.id}`,
+          error,
+        );
+      }
+    }
+
+    this.realtime.emitRideUpdated(
+      result.ride.riderId,
+      result.driver.id,
+      { rideId, status: "COMPLETED" },
+    );
+
+    return { ride: mapRide(result.ride), payment: mapPayment(result.payment) };
   }
 
   async getRideHistory(
@@ -907,6 +1072,37 @@ export class RidesService {
     };
   }
 
+  async retryDispatch(
+    userId: string,
+    rideId: string,
+  ): Promise<ActiveRideResponse> {
+    const updated = await this.prisma.ride.updateMany({
+      where: { id: rideId, riderId: userId, status: "REQUESTED" },
+      data: { dispatchExhaustedAt: null },
+    });
+
+    if (updated.count === 0) {
+      throw new DomainException(
+        409,
+        "INVALID_RIDE_STATUS",
+        "This ride is no longer searching",
+      );
+    }
+
+    const ride = await this.prisma.ride.findUniqueOrThrow({
+      where: { id: rideId },
+      include: driverRideInclude,
+    });
+
+    this.realtime.emitRideSearching(ride.riderId, { rideId });
+
+    void this.dispatch.dispatchRide(rideId).catch((error) => {
+      this.logger.error(`Retry dispatch failed for ride ${rideId}`, error);
+    });
+
+    return { ride: mapRide(ride), dispatchState: "SEARCHING" };
+  }
+
   async getActiveRide(user: AuthUser): Promise<ActiveRideResponse> {
     let where: Prisma.RideWhereInput;
 
@@ -927,7 +1123,7 @@ export class RidesService {
       });
 
       if (!driver) {
-        return { ride: null };
+        return { ride: null, dispatchState: null };
       }
 
       where = {
@@ -942,7 +1138,14 @@ export class RidesService {
       include: driverRideInclude,
     });
 
-    return { ride: ride ? mapRide(ride) : null };
+    const dispatchState =
+      ride?.status === "REQUESTED"
+        ? ride.dispatchExhaustedAt
+          ? "NO_DRIVERS"
+          : "SEARCHING"
+        : null;
+
+    return { ride: ride ? mapRide(ride) : null, dispatchState };
   }
 
   async getDriverLocation(
@@ -1095,7 +1298,13 @@ export class RidesService {
   ) {
     const driver = await client.driver.findUnique({
       where: { userId },
-      select: { id: true, isOnline: true },
+      select: {
+        id: true,
+        isOnline: true,
+        cityId: true,
+        currentLatitude: true,
+        currentLongitude: true,
+      },
     });
 
     if (!driver) {

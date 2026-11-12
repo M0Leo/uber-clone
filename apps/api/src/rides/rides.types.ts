@@ -17,8 +17,11 @@ export interface FareEstimate {
   route: RouteGeometry | null;
 }
 
+export type DispatchState = "SEARCHING" | "NO_DRIVERS";
+
 export interface ActiveRideResponse {
   ride: Ride | null;
+  dispatchState: DispatchState | null;
 }
 
 export interface RideOfferWindow {
