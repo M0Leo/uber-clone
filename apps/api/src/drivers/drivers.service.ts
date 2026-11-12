@@ -1,7 +1,11 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Logger } from "@nestjs/common";
+import { CityService } from "../cities/city.service";
 import { haversineKm } from "../common/geo";
 import { DomainException } from "../common/exceptions/domain.exception";
+import { DispatchService } from "../dispatch/dispatch.service";
+import { PresenceService } from "../dispatch/presence.service";
 import { Prisma } from "../generated/prisma/client";
+import { RealtimeGateway } from "../realtime/realtime.gateway";
 import type { PaymentStatus, RideStatus } from "../generated/prisma/enums";
 import { PrismaService } from "../prisma/prisma.service";
 import {
@@ -76,7 +80,15 @@ type RideRequestRow = {
 
 @Injectable()
 export class DriversService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(DriversService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly cities: CityService,
+    private readonly presence: PresenceService,
+    private readonly realtime: RealtimeGateway,
+    private readonly dispatch: DispatchService,
+  ) {}
 
   async createProfile(
     userId: string,
@@ -145,7 +157,6 @@ export class DriversService {
     dto: UpdateDriverStatusInput,
   ): Promise<DriverProfile> {
     const driver = await this.requireDriver(userId);
-    const nextOnline = dto.isOnline ?? driver.isOnline;
 
     if (dto.isAvailable === true && dto.isOnline === false) {
       throw new DomainException(
@@ -154,6 +165,8 @@ export class DriversService {
         "Driver must be online to be available",
       );
     }
+
+    const nextOnline = dto.isOnline ?? (driver.status !== "OFFLINE");
 
     if (nextOnline && driver.vehicle?.approvalStatus !== "APPROVED") {
       throw new DomainException(
@@ -170,31 +183,129 @@ export class DriversService {
       },
     });
 
-    let nextAvailable = dto.isAvailable ?? driver.isAvailable;
-
     if (!nextOnline) {
-      nextAvailable = false;
+      if (activeRides > 0) {
+        throw new DomainException(
+          409,
+          "DRIVER_HAS_ACTIVE_RIDE",
+          "Driver has an active ride",
+        );
+      }
+
+      const openOffer = await this.prisma.rideOffer.findFirst({
+        where: { driverId: driver.id, resolution: null },
+        select: { id: true, rideId: true },
+      });
+
+      const updated = await this.prisma.driver.update({
+        where: { userId },
+        data: {
+          status: "OFFLINE",
+          isOnline: false,
+          isAvailable: false,
+          ...(hasSuppliedCoordinates(dto)
+            ? {
+                currentLatitude: dto.latitude,
+                currentLongitude: dto.longitude,
+                lastLocationUpdate: new Date(),
+              }
+            : {}),
+        },
+        include: driverProfileInclude,
+      });
+
+      await this.bestEffort(
+        `Failed to clean up presence for driver ${driver.id} going offline`,
+        () => this.presence.setOffline(driver.id, driver.cityId),
+      );
+
+      if (openOffer) {
+        await this.bestEffort(
+          `Failed to resolve open offer ${openOffer.id} for driver ${driver.id}`,
+          () => this.dispatch.resolveOffer(openOffer.id, "DRIVER_OFFLINE"),
+        );
+        await this.bestEffort(
+          `Failed to dispatch ride ${openOffer.rideId} after driver ${driver.id} went offline`,
+          () => this.dispatch.dispatchRide(openOffer.rideId),
+        );
+      }
+
+      return mapDriverProfile(updated);
     }
+
+    const latitude = hasSuppliedCoordinates(dto)
+      ? (dto.latitude as number)
+      : (driver.currentLatitude?.toNumber() ?? null);
+    const longitude = hasSuppliedCoordinates(dto)
+      ? (dto.longitude as number)
+      : (driver.currentLongitude?.toNumber() ?? null);
+
+    if (latitude === null || longitude === null) {
+      throw new DomainException(
+        409,
+        "LOCATION_REQUIRED",
+        "Driver location is required to be online",
+      );
+    }
+
+    const city = await this.cities.resolve(latitude, longitude);
+
+    if (!city) {
+      throw new DomainException(
+        422,
+        "CITY_NOT_SUPPORTED",
+        "This location is outside our service areas",
+      );
+    }
+
+    const goingOnline = dto.isOnline === true && driver.status === "OFFLINE";
+    let nextAvailable =
+      dto.isAvailable !== undefined
+        ? dto.isAvailable
+        : goingOnline
+          ? true
+          : driver.status === "IDLE";
+    let nextStatus: "IDLE" | "BUSY" = "BUSY";
 
     if (activeRides > 0) {
       nextAvailable = false;
+    } else if (nextAvailable) {
+      nextStatus = "IDLE";
     }
-
-    const nextStatus = !nextOnline
-      ? "OFFLINE"
-      : nextAvailable
-        ? "IDLE"
-        : "BUSY";
 
     const updated = await this.prisma.driver.update({
       where: { userId },
       data: {
-        isOnline: nextOnline,
+        isOnline: true,
         isAvailable: nextAvailable,
         status: nextStatus,
+        cityId: city.id,
+        ...(hasSuppliedCoordinates(dto)
+          ? {
+              currentLatitude: dto.latitude,
+              currentLongitude: dto.longitude,
+              lastLocationUpdate: new Date(),
+            }
+          : {}),
       },
       include: driverProfileInclude,
     });
+
+    const redisStatus = await this.readPresenceStatus(driver.id);
+
+    if (redisStatus !== "OFFERED") {
+      if (nextStatus === "IDLE") {
+        await this.bestEffort(
+          `Failed to sync idle presence for driver ${driver.id}`,
+          () => this.presence.setIdle(driver.id, city.id, latitude, longitude),
+        );
+      } else {
+        await this.bestEffort(
+          `Failed to sync busy presence for driver ${driver.id}`,
+          () => this.presence.setBusy(driver.id, city.id),
+        );
+      }
+    }
 
     return mapDriverProfile(updated);
   }
@@ -203,7 +314,40 @@ export class DriversService {
     userId: string,
     dto: UpdateDriverLocationInput,
   ): Promise<DriverLocation> {
-    await this.requireDriver(userId);
+    const driver = await this.requireDriver(userId);
+    const city = await this.cities.resolve(dto.latitude, dto.longitude);
+    const redisStatus = await this.readPresenceStatus(driver.id);
+    const status = redisStatus ?? driver.status;
+    const activeRides = await this.prisma.ride.count({
+      where: {
+        driverId: driver.id,
+        status: { in: ["ACCEPTED", "IN_PROGRESS"] },
+      },
+    });
+    const hasActiveRide = activeRides > 0;
+    const oldCityId = driver.cityId;
+
+    let nextStatus: "IDLE" | "BUSY" | "OFFLINE";
+    let nextOnline: boolean;
+    let nextAvailable: boolean;
+
+    if (!city) {
+      nextStatus = hasActiveRide ? "BUSY" : "OFFLINE";
+      nextOnline = hasActiveRide;
+      nextAvailable = false;
+    } else if (status === "OFFERED") {
+      nextStatus = "IDLE";
+      nextOnline = true;
+      nextAvailable = true;
+    } else if (status === "BUSY" || hasActiveRide) {
+      nextStatus = "BUSY";
+      nextOnline = true;
+      nextAvailable = false;
+    } else {
+      nextStatus = "IDLE";
+      nextOnline = true;
+      nextAvailable = true;
+    }
 
     const updated = await this.prisma.driver.update({
       where: { userId },
@@ -211,6 +355,10 @@ export class DriversService {
         currentLatitude: dto.latitude,
         currentLongitude: dto.longitude,
         lastLocationUpdate: new Date(),
+        cityId: city?.id ?? null,
+        status: nextStatus,
+        isOnline: nextOnline,
+        isAvailable: nextAvailable,
       },
       select: {
         currentLatitude: true,
@@ -219,11 +367,74 @@ export class DriversService {
       },
     });
 
+    if (!city) {
+      if (hasActiveRide) {
+        await this.bestEffort(
+          `Failed to remove driver ${driver.id} from city ${oldCityId} geo`,
+          () =>
+            oldCityId
+              ? this.presence.removeFromGeo(oldCityId, driver.id)
+              : Promise.resolve(),
+        );
+      } else {
+        await this.bestEffort(
+          `Failed to clean up presence for driver ${driver.id} outside every city`,
+          () => this.presence.setOffline(driver.id, oldCityId),
+        );
+      }
+    } else if (status === "OFFERED" || status === "BUSY" || hasActiveRide) {
+      await this.bestEffort(
+        `Failed to remove driver ${driver.id} from city ${oldCityId} geo`,
+        () =>
+          oldCityId
+            ? this.presence.removeFromGeo(oldCityId, driver.id)
+            : Promise.resolve(),
+      );
+    } else {
+      if (oldCityId && oldCityId !== city.id) {
+        await this.bestEffort(
+          `Failed to remove driver ${driver.id} from city ${oldCityId} geo`,
+          () => this.presence.removeFromGeo(oldCityId, driver.id),
+        );
+      }
+      await this.bestEffort(
+        `Failed to add driver ${driver.id} to city ${city.id} geo`,
+        () =>
+          this.presence.addToGeo(city.id, driver.id, dto.latitude, dto.longitude),
+      );
+    }
+
     return {
       latitude: updated.currentLatitude?.toNumber() ?? dto.latitude,
       longitude: updated.currentLongitude?.toNumber() ?? dto.longitude,
       updatedAt: (updated.lastLocationUpdate ?? new Date()).toISOString(),
     };
+  }
+
+  async heartbeat(userId: string): Promise<{ status: string }> {
+    const driver = await this.requireDriver(userId);
+    if (driver.status === "OFFLINE") {
+      return { status: "OFFLINE" };
+    }
+
+    const current = await this.presence.heartbeat(driver.id, driver.status);
+    if (
+      current === "IDLE" &&
+      driver.cityId &&
+      driver.currentLatitude !== null &&
+      driver.currentLongitude !== null
+    ) {
+      await this.presence.addToGeo(
+        driver.cityId,
+        driver.id,
+        driver.currentLatitude.toNumber(),
+        driver.currentLongitude.toNumber(),
+      );
+    } else if (driver.cityId) {
+      await this.presence.removeFromGeo(driver.cityId, driver.id);
+    }
+
+    return { status: current ?? driver.status };
   }
 
   async getRideRequests(
@@ -427,6 +638,34 @@ export class DriversService {
     return this.getRatingsPage(driver.id, query);
   }
 
+  private async readPresenceStatus(driverId: string): Promise<string | null> {
+    try {
+      return await this.presence.currentStatus(driverId);
+    } catch (error) {
+      this.logger.error(
+        `Failed to read presence status for driver ${driverId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
+    }
+  }
+
+  private async bestEffort(
+    step: string,
+    run: () => Promise<unknown>,
+  ): Promise<void> {
+    try {
+      await run();
+    } catch (error) {
+      this.logger.error(
+        `${step}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
   private async requireDriver(userId: string): Promise<DriverProfileRow> {
     const driver = await this.prisma.driver.findUnique({
       where: { userId },
@@ -465,6 +704,15 @@ export class DriversService {
       meta: pageMeta(query.page, query.limit, total),
     };
   }
+}
+
+function hasSuppliedCoordinates(
+  dto: UpdateDriverStatusInput,
+): dto is UpdateDriverStatusInput & {
+  latitude: number;
+  longitude: number;
+} {
+  return dto.latitude !== undefined && dto.longitude !== undefined;
 }
 
 function mapDriverProfile(driver: DriverProfileRow): DriverProfile {

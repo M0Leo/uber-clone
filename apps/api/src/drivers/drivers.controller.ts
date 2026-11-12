@@ -2,6 +2,8 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -97,6 +99,13 @@ export class DriversController {
     dto: UpdateDriverLocationInput,
   ): Promise<DriverLocation> {
     return this.driversService.updateLocation(user.id, dto);
+  }
+
+  @Post("me/heartbeat")
+  @HttpCode(HttpStatus.OK)
+  @Roles("DRIVER")
+  heartbeat(@CurrentUser() user: AuthUser): Promise<{ status: string }> {
+    return this.driversService.heartbeat(user.id);
   }
 
   @Get("me/ride-requests")
