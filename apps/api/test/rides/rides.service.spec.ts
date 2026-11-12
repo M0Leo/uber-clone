@@ -284,15 +284,6 @@ type DriverActions = {
     rideId: string,
     expectedFare?: number,
   ): Promise<unknown>;
-  openOffer(
-    userId: string,
-    rideId: string,
-  ): Promise<{
-    rideId: string;
-    fare: string;
-    shownAt: string;
-    expiresAt: string;
-  }>;
   declineOffer(
     userId: string,
     rideId: string,
@@ -1063,85 +1054,6 @@ describe("RidesService driver actions", () => {
   });
 
   describe("ride offers", () => {
-    it("records a 15-second offer for an eligible driver", async () => {
-      jest.useFakeTimers().setSystemTime(now);
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(driverRow());
-      tx.ride.findUnique.mockResolvedValue(
-        rideRow({ status: "REQUESTED", driverId: null, acceptedAt: null }),
-      );
-      tx.rideOffer.findUnique.mockResolvedValue(null);
-      tx.rideOffer.create.mockResolvedValue(offerRow());
-
-      const result = await driverActions(service).openOffer("user-1", "ride-1");
-
-      expect(result).toMatchObject({ rideId: "ride-1", fare: "96.00" });
-      expect(tx.rideOffer.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          rideId: "ride-1",
-          driverId: "driver-1",
-          expiresAt: new Date(now.getTime() + 15_000),
-        }),
-      });
-    });
-
-    it("returns the existing deadline for an active same-fare offer", async () => {
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(driverRow());
-      tx.ride.findUnique.mockResolvedValue(
-        rideRow({ status: "REQUESTED", driverId: null, acceptedAt: null }),
-      );
-      const existing = offerRow();
-      tx.rideOffer.findUnique.mockResolvedValue(existing);
-
-      const result = await driverActions(service).openOffer("user-1", "ride-1");
-
-      expect(result.expiresAt).toBe(existing.expiresAt.toISOString());
-      expect(tx.rideOffer.create).not.toHaveBeenCalled();
-      expect(tx.rideOffer.update).not.toHaveBeenCalled();
-    });
-
-    it("reopens the offer when the fare changed", async () => {
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(driverRow());
-      tx.ride.findUnique.mockResolvedValue(
-        rideRow({
-          status: "REQUESTED",
-          driverId: null,
-          acceptedAt: null,
-          estimatedFare: new Prisma.Decimal("120.00"),
-        }),
-      );
-      tx.rideOffer.findUnique.mockResolvedValue(offerRow());
-      tx.rideOffer.update.mockResolvedValue(
-        offerRow({ fareAtOffer: new Prisma.Decimal("120.00") }),
-      );
-
-      const result = await driverActions(service).openOffer("user-1", "ride-1");
-
-      expect(result.fare).toBe("120.00");
-      expect(tx.rideOffer.update).toHaveBeenCalledWith({
-        where: { id: "offer-1" },
-        data: expect.objectContaining({
-          fareAtOffer: expect.anything(),
-          resolution: null,
-          resolvedAt: null,
-        }),
-      });
-    });
-
-    it("rejects an offer for an accepted ride", async () => {
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(driverRow());
-      tx.ride.findUnique.mockResolvedValue(rideRow({ status: "ACCEPTED" }));
-
-      await expectDomainError(
-        driverActions(service).openOffer("user-1", "ride-1"),
-        "RIDE_NOT_AVAILABLE",
-      );
-      expect(tx.rideOffer.findUnique).not.toHaveBeenCalled();
-    });
-
     it("declineOffer marks a rejected offer, releases the claim, and starts the next dispatch", async () => {
       const { prisma, service, dispatch } = createService();
       prisma.driver.findUnique.mockResolvedValue(driverRow());

@@ -17,6 +17,7 @@ import type { AuthUser } from "../auth/types/auth-user.type";
 import { ZodValidationPipe } from "../common/pipes/zod-validation.pipe";
 import type {
   DriverLocation,
+  DriverOfferResponse,
   DriverProfile,
   DriverPublicProfile,
   EarningsSummary,
@@ -145,6 +146,12 @@ export class DriversController {
     query: PaginationQuery,
   ): Promise<Paginated<Rating>> {
     return this.driversService.getMyRatings(user.id, query);
+  }
+
+  @Get("me/offer")
+  @Roles("DRIVER")
+  getCurrentOffer(@CurrentUser() user: AuthUser): Promise<DriverOfferResponse> {
+    return this.driversService.getCurrentOffer(user.id);
   }
 
   @Get(":driverId")

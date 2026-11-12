@@ -33,6 +33,7 @@ import type { UpdateDriverInput } from "./dto/update-driver.schema";
 import type {
   ApiVehicle,
   DriverLocation,
+  DriverOfferResponse,
   DriverProfile,
   DriverPublicProfile,
   EarningsPeriod,
@@ -621,6 +622,47 @@ export class DriversService {
     return this.getRatingsPage(driver.id, query);
   }
 
+  async getCurrentOffer(userId: string): Promise<DriverOfferResponse> {
+    const driver = await this.requireDriver(userId);
+    const offer = await this.prisma.rideOffer.findFirst({
+      where: {
+        driverId: driver.id,
+        resolution: null,
+        expiresAt: { gt: new Date() },
+        ride: { status: "REQUESTED", driverId: null },
+      },
+      orderBy: { shownAt: "desc" },
+      include: { ride: true },
+    });
+
+    if (!offer) {
+      return { offer: null };
+    }
+
+    return {
+      offer: {
+        rideId: offer.rideId,
+        fare: offer.fareAtOffer.toFixed(2),
+        pickup: mapPlace(
+          offer.ride.pickupLatitude,
+          offer.ride.pickupLongitude,
+          offer.ride.pickupAddress,
+        ),
+        dropoff: mapPlace(
+          offer.ride.dropoffLatitude,
+          offer.ride.dropoffLongitude,
+          offer.ride.dropoffAddress,
+        ),
+        estimatedDistance: offer.ride.estimatedDistance.toFixed(2),
+        estimatedDuration: offer.ride.estimatedDuration,
+        distanceToPickupKm: this.distanceFromDriver(driver, offer.ride),
+        requestedAt: offer.ride.requestedAt.toISOString(),
+        shownAt: offer.shownAt.toISOString(),
+        expiresAt: offer.expiresAt.toISOString(),
+      },
+    };
+  }
+
   async getPublicProfile(driverId: string): Promise<DriverPublicProfile> {
     const driver = await this.prisma.driver.findUnique({
       where: { id: driverId },
@@ -701,6 +743,27 @@ export class DriversService {
     }
 
     return driver;
+  }
+
+  private distanceFromDriver(
+    driver: DriverProfileRow,
+    ride: {
+      pickupLatitude: Prisma.Decimal;
+      pickupLongitude: Prisma.Decimal;
+    },
+  ): number {
+    if (driver.currentLatitude === null || driver.currentLongitude === null) {
+      return 0;
+    }
+
+    return Number(
+      haversineKm(
+        driver.currentLatitude.toNumber(),
+        driver.currentLongitude.toNumber(),
+        ride.pickupLatitude.toNumber(),
+        ride.pickupLongitude.toNumber(),
+      ).toFixed(2),
+    );
   }
 
   private async getRatingsPage(

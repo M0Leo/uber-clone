@@ -24,13 +24,6 @@ export interface ActiveRideResponse {
   dispatchState: DispatchState | null;
 }
 
-export interface RideOfferWindow {
-  rideId: string;
-  fare: string;
-  shownAt: string;
-  expiresAt: string;
-}
-
 export interface DriverLocation {
   latitude: number;
   longitude: number;

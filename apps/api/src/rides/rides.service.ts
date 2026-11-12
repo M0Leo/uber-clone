@@ -35,33 +35,17 @@ import type {
   FareEstimate,
   NearbyDriversResponse,
   RideCompletionResponse,
-  RideOfferWindow,
 } from "./rides.types";
 import { RoutingService } from "./routing.service";
 
 const ACTIVE_RIDE_STATUSES = ["REQUESTED", "ACCEPTED", "IN_PROGRESS"] as const;
 const RIDE_HISTORY_STATUSES = ["COMPLETED", "CANCELLED"] as const;
 const COMPLETED_RIDE_VISIBLE_MS = 60 * 1000;
-const RIDE_OFFER_WINDOW_MS = 15_000;
 const NEARBY_DRIVER_RADIUS_KM = 3;
 const NEARBY_DRIVER_LIMIT = 20;
 const DRIVER_LOCATION_STALE_MS = 2 * 60 * 1000;
 
 type RideClient = Pick<Prisma.TransactionClient, "ride">;
-
-function mapRideOfferWindow(offer: {
-  rideId: string;
-  fareAtOffer: Prisma.Decimal;
-  shownAt: Date;
-  expiresAt: Date;
-}): RideOfferWindow {
-  return {
-    rideId: offer.rideId,
-    fare: offer.fareAtOffer.toFixed(2),
-    shownAt: offer.shownAt.toISOString(),
-    expiresAt: offer.expiresAt.toISOString(),
-  };
-}
 
 function rideHistoryPageMeta(
   page: number,
@@ -694,87 +678,6 @@ export class RidesService {
     return mapRide(ride);
   }
 
-  async openOffer(userId: string, rideId: string): Promise<RideOfferWindow> {
-    return this.prisma.$transaction(async (tx) => {
-      const driver = await this.requireAvailableDriver(tx, userId);
-
-      // Serialize offer windows for this driver so multiple tabs cannot race
-      // the same ride into two different deadlines.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`driver:${driver.id}`}))`;
-
-      const ride = await tx.ride.findUnique({
-        where: { id: rideId },
-        select: {
-          id: true,
-          status: true,
-          driverId: true,
-          estimatedFare: true,
-        },
-      });
-
-      if (!ride) {
-        throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
-      }
-
-      if (ride.status !== "REQUESTED" || ride.driverId !== null) {
-        throw new DomainException(
-          409,
-          "RIDE_NOT_AVAILABLE",
-          "This ride is no longer available",
-        );
-      }
-
-      const existing = await tx.rideOffer.findUnique({
-        where: {
-          rideId_driverId: { rideId, driverId: driver.id },
-        },
-      });
-      const currentFare = ride.estimatedFare;
-
-      if (existing && existing.fareAtOffer.equals(currentFare)) {
-        if (existing.resolution) {
-          throw new DomainException(
-            409,
-            "RIDE_OFFER_UNAVAILABLE",
-            "This ride offer is no longer available",
-          );
-        }
-
-        return mapRideOfferWindow(existing);
-      }
-
-      const now = new Date();
-      const expiresAt = new Date(now.getTime() + RIDE_OFFER_WINDOW_MS);
-
-      if (existing) {
-        const updated = await tx.rideOffer.update({
-          where: { id: existing.id },
-          data: {
-            fareAtOffer: currentFare,
-            shownAt: now,
-            expiresAt,
-            resolution: null,
-            resolvedAt: null,
-          },
-        });
-
-        return mapRideOfferWindow(updated);
-      }
-
-      const created = await tx.rideOffer.create({
-        data: {
-          rideId,
-          driverId: driver.id,
-          fareAtOffer: currentFare,
-          shownAt: now,
-          expiresAt,
-        },
-      });
-
-      return mapRideOfferWindow(created);
-    });
-  }
-
   async declineOffer(
     userId: string,
     rideId: string,
@@ -1312,43 +1215,6 @@ export class RidesService {
         404,
         "DRIVER_PROFILE_NOT_FOUND",
         "Driver profile not found",
-      );
-    }
-
-    return driver;
-  }
-
-  private async requireAvailableDriver(
-    client: Pick<Prisma.TransactionClient, "driver">,
-    userId: string,
-  ) {
-    const driver = await client.driver.findUnique({
-      where: { userId },
-      select: {
-        id: true,
-        isOnline: true,
-        isAvailable: true,
-        vehicle: { select: { approvalStatus: true } },
-      },
-    });
-
-    if (!driver) {
-      throw new DomainException(
-        404,
-        "DRIVER_PROFILE_NOT_FOUND",
-        "Driver profile not found",
-      );
-    }
-
-    if (
-      !driver.isOnline ||
-      !driver.isAvailable ||
-      driver.vehicle?.approvalStatus !== "APPROVED"
-    ) {
-      throw new DomainException(
-        409,
-        "DRIVER_NOT_AVAILABLE",
-        "Driver is not available to accept a ride",
       );
     }
 

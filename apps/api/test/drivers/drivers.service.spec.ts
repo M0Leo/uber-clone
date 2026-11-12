@@ -1,6 +1,7 @@
 import { Logger } from "@nestjs/common";
 import { DriversService } from "../../src/drivers/drivers.service";
 import { DomainException } from "../../src/common/exceptions/domain.exception";
+import { haversineKm } from "../../src/common/geo";
 import { Prisma } from "../../src/generated/prisma/client";
 import { updateDriverStatusSchema } from "../../src/drivers/dto/update-status.schema";
 
@@ -156,6 +157,21 @@ function ratingRow(overrides: Record<string, unknown> = {}) {
     rating: new Prisma.Decimal("5.00"),
     feedback: "Great ride",
     createdAt: now,
+    ...overrides,
+  };
+}
+
+function offerRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "offer-1",
+    rideId: "ride-1",
+    driverId: "driver-1",
+    fareAtOffer: new Prisma.Decimal("96.00"),
+    shownAt: now,
+    expiresAt: new Date(now.getTime() + 15_000),
+    resolution: null,
+    resolvedAt: null,
+    ride: rideRow({ status: "REQUESTED", driverId: null, acceptedAt: null }),
     ...overrides,
   };
 }
@@ -1456,6 +1472,124 @@ describe("DriversService", () => {
         },
       ]);
       expect(result.meta.total).toBe(1);
+    });
+  });
+
+  describe("current offer", () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it("returns the current offer with the full payload", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({
+          currentLatitude: new Prisma.Decimal("30.05000000"),
+          currentLongitude: new Prisma.Decimal("31.05000000"),
+          lastLocationUpdate: now,
+        }),
+      );
+      prisma.rideOffer.findFirst.mockResolvedValue(offerRow());
+
+      const result = await service.getCurrentOffer("user-1");
+
+      expect(result.offer).toEqual({
+        rideId: "ride-1",
+        fare: "96.00",
+        pickup: { latitude: 30, longitude: 31, address: "Pickup" },
+        dropoff: { latitude: 30.05, longitude: 31.05, address: "Dropoff" },
+        estimatedDistance: "8.40",
+        estimatedDuration: 22,
+        distanceToPickupKm: Number(haversineKm(30.05, 31.05, 30, 31).toFixed(2)),
+        requestedAt: now.toISOString(),
+        shownAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + 15_000).toISOString(),
+      });
+      expect(prisma.rideOffer.findFirst).toHaveBeenCalledWith({
+        where: {
+          driverId: "driver-1",
+          resolution: null,
+          expiresAt: { gt: expect.any(Date) },
+          ride: { status: "REQUESTED", driverId: null },
+        },
+        orderBy: { shownAt: "desc" },
+        include: { ride: true },
+      });
+    });
+
+    it("returns a null offer when the driver has none", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      prisma.rideOffer.findFirst.mockResolvedValue(null);
+
+      await expect(service.getCurrentOffer("user-1")).resolves.toEqual({
+        offer: null,
+      });
+    });
+
+    it("filters expired offers out of the query", async () => {
+      jest.useFakeTimers().setSystemTime(now);
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      prisma.rideOffer.findFirst.mockResolvedValue(null);
+
+      await expect(service.getCurrentOffer("user-1")).resolves.toEqual({
+        offer: null,
+      });
+
+      expect(prisma.rideOffer.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            expiresAt: { gt: now },
+          }),
+        }),
+      );
+    });
+
+    it("only queries offers whose ride is still REQUESTED and unassigned", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      prisma.rideOffer.findFirst.mockResolvedValue(null);
+
+      await expect(service.getCurrentOffer("user-1")).resolves.toEqual({
+        offer: null,
+      });
+
+      expect(prisma.rideOffer.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            ride: { status: "REQUESTED", driverId: null },
+          }),
+        }),
+      );
+    });
+
+    it("does not return an offer addressed to another driver", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      prisma.rideOffer.findFirst.mockResolvedValue(null);
+
+      await expect(service.getCurrentOffer("user-1")).resolves.toEqual({
+        offer: null,
+      });
+
+      expect(prisma.rideOffer.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            driverId: "driver-1",
+          }),
+        }),
+      );
+    });
+
+    it("reports zero distance to pickup when the driver has no coordinates", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      prisma.rideOffer.findFirst.mockResolvedValue(offerRow());
+
+      const result = await service.getCurrentOffer("user-1");
+
+      expect(result.offer?.distanceToPickupKm).toBe(0);
     });
   });
 
