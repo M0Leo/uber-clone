@@ -343,6 +343,10 @@ export class DriversService {
       nextStatus = "BUSY";
       nextOnline = true;
       nextAvailable = false;
+    } else if (status === "OFFLINE") {
+      nextStatus = "OFFLINE";
+      nextOnline = false;
+      nextAvailable = false;
     } else {
       nextStatus = "IDLE";
       nextOnline = true;
@@ -389,6 +393,18 @@ export class DriversService {
           oldCityId
             ? this.presence.removeFromGeo(oldCityId, driver.id)
             : Promise.resolve(),
+      );
+    } else if (status === "OFFLINE") {
+      await this.bestEffort(
+        `Failed to remove driver ${driver.id} from city ${oldCityId} geo`,
+        () =>
+          oldCityId
+            ? this.presence.removeFromGeo(oldCityId, driver.id)
+            : Promise.resolve(),
+      );
+      await this.bestEffort(
+        `Failed to clean up presence for offline driver ${driver.id}`,
+        () => this.presence.setOffline(driver.id, oldCityId),
       );
     } else {
       if (oldCityId && oldCityId !== city.id) {

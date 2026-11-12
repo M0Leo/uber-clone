@@ -896,6 +896,46 @@ describe("DriversService", () => {
       );
     });
 
+    it("keeps an OFFLINE driver offline inside a city without adding them to GEO", async () => {
+      const { prisma, cities, presence, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({ status: "OFFLINE", cityId: "city-old" }),
+      );
+      cities.resolve.mockResolvedValue(cityRow({ id: "city-new" }));
+      presence.currentStatus.mockResolvedValue(null);
+      prisma.ride.count.mockResolvedValue(0);
+      prisma.driver.update.mockResolvedValue({
+        currentLatitude: new Prisma.Decimal("30.04441960"),
+        currentLongitude: new Prisma.Decimal("31.23571160"),
+        lastLocationUpdate: now,
+      });
+
+      await service.updateLocation("user-1", {
+        latitude: 30.0444196,
+        longitude: 31.2357116,
+      });
+
+      expect(prisma.driver.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            cityId: "city-new",
+            status: "OFFLINE",
+            isOnline: false,
+            isAvailable: false,
+            currentLatitude: 30.0444196,
+            currentLongitude: 31.2357116,
+            lastLocationUpdate: expect.any(Date),
+          }),
+        }),
+      );
+      expect(presence.addToGeo).not.toHaveBeenCalled();
+      expect(presence.removeFromGeo).toHaveBeenCalledWith(
+        "city-old",
+        "driver-1",
+      );
+      expect(presence.setOffline).toHaveBeenCalledWith("driver-1", "city-old");
+    });
+
     it("clears the city and marks an idle driver OFFLINE outside every city", async () => {
       const { prisma, cities, presence, service } = createService();
       prisma.driver.findUnique.mockResolvedValue(
