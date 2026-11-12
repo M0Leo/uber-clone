@@ -221,6 +221,15 @@ export class DispatchScheduler implements OnModuleInit, OnModuleDestroy {
     }
 
     try {
+      const freshOffer = await this.prisma.rideOffer.findFirst({
+        where: { driverId, rideId, resolution: null },
+        select: { expiresAt: true },
+      });
+
+      if (freshOffer && freshOffer.expiresAt.getTime() > now.getTime()) {
+        return;
+      }
+
       await this.presence.releaseOffer(driverId, rideId);
     } catch (error) {
       this.logFailure(
@@ -309,45 +318,64 @@ export class DispatchScheduler implements OnModuleInit, OnModuleDestroy {
   }
 
   private async reconcileDriverPresence(driver: PresenceDriver): Promise<void> {
-    const redisStatus = await this.presence.currentStatus(driver.id);
+    await this.withDriverLock(driver.id, async () => {
+      const freshDriver = await this.prisma.driver.findUnique({
+        where: { id: driver.id },
+        select: {
+          id: true,
+          status: true,
+          cityId: true,
+          currentLatitude: true,
+          currentLongitude: true,
+          rides: {
+            where: { status: { in: ["ACCEPTED", "IN_PROGRESS"] } },
+            select: { id: true },
+            take: 1,
+          },
+        },
+      });
 
-    if (redisStatus === null) {
-      if (driver.rides.length > 0) {
-        await this.withDriverLock(driver.id, async () => {
-          await this.presence.setBusy(driver.id, driver.cityId);
-        });
+      if (!freshDriver) {
         return;
       }
 
-      await this.withDriverLock(driver.id, async () => {
-        await this.prisma.driver.update({
-          where: { id: driver.id },
-          data: { status: "OFFLINE", isOnline: false, isAvailable: false },
-        });
-        await this.presence.setOffline(driver.id, driver.cityId);
-        await this.redis.client.del(driverOfferKey(driver.id));
+      const redisStatus = await this.presence.currentStatus(freshDriver.id);
+
+      await this.applyPresenceReconciliation(freshDriver, redisStatus);
+    });
+  }
+
+  private async applyPresenceReconciliation(
+    driver: PresenceDriver,
+    redisStatus: string | null,
+  ): Promise<void> {
+    if (redisStatus === null) {
+      if (driver.rides.length > 0) {
+        await this.presence.setBusy(driver.id, driver.cityId);
+        return;
+      }
+
+      await this.prisma.driver.update({
+        where: { id: driver.id },
+        data: { status: "OFFLINE", isOnline: false, isAvailable: false },
       });
+      await this.presence.setOffline(driver.id, driver.cityId);
+      await this.redis.client.del(driverOfferKey(driver.id));
       return;
     }
 
     if (driver.status === "OFFLINE") {
-      await this.withDriverLock(driver.id, async () => {
-        await this.presence.setOffline(driver.id, driver.cityId);
-        await this.redis.client.del(driverOfferKey(driver.id));
-      });
+      await this.presence.setOffline(driver.id, driver.cityId);
+      await this.redis.client.del(driverOfferKey(driver.id));
       return;
     }
 
     if (driver.status === "BUSY") {
       if (redisStatus === "OFFERED") {
-        await this.withDriverLock(driver.id, async () => {
-          await this.presence.setBusy(driver.id, driver.cityId);
-          await this.redis.client.del(driverOfferKey(driver.id));
-        });
+        await this.presence.setBusy(driver.id, driver.cityId);
+        await this.redis.client.del(driverOfferKey(driver.id));
       } else if (redisStatus === "IDLE") {
-        await this.withDriverLock(driver.id, async () => {
-          await this.presence.setBusy(driver.id, driver.cityId);
-        });
+        await this.presence.setBusy(driver.id, driver.cityId);
       }
 
       return;
@@ -358,38 +386,32 @@ export class DispatchScheduler implements OnModuleInit, OnModuleDestroy {
     }
 
     if (!driver.cityId) {
-      await this.withDriverLock(driver.id, async () => {
-        await this.prisma.driver.update({
-          where: { id: driver.id },
-          data: { status: "OFFLINE", isOnline: false, isAvailable: false },
-        });
-        await this.presence.setOffline(driver.id, null);
-        await this.redis.client.del(driverOfferKey(driver.id));
+      await this.prisma.driver.update({
+        where: { id: driver.id },
+        data: { status: "OFFLINE", isOnline: false, isAvailable: false },
       });
+      await this.presence.setOffline(driver.id, null);
+      await this.redis.client.del(driverOfferKey(driver.id));
       return;
     }
 
     if (redisStatus === "BUSY") {
-      await this.withDriverLock(driver.id, async () => {
-        await this.setIdlePresence(driver);
-      });
+      await this.setIdlePresence(driver);
       return;
     }
 
     if (redisStatus === "OFFERED") {
-      await this.withDriverLock(driver.id, async () => {
-        const unresolvedOffer = await this.prisma.rideOffer.findFirst({
-          where: { driverId: driver.id, resolution: null },
-          select: { id: true },
-        });
-
-        if (unresolvedOffer) {
-          return;
-        }
-
-        await this.redis.client.del(driverOfferKey(driver.id));
-        await this.setIdlePresence(driver);
+      const unresolvedOffer = await this.prisma.rideOffer.findFirst({
+        where: { driverId: driver.id, resolution: null },
+        select: { id: true },
       });
+
+      if (unresolvedOffer) {
+        return;
+      }
+
+      await this.redis.client.del(driverOfferKey(driver.id));
+      await this.setIdlePresence(driver);
     }
   }
 

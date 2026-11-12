@@ -63,6 +63,7 @@ function createPrismaMock() {
     },
     driver: {
       findMany: jest.fn(),
+      findUnique: jest.fn(),
       update: jest.fn(),
     },
   };
@@ -128,6 +129,7 @@ function createScheduler(
   prisma.rideOffer.findMany.mockResolvedValue([]);
   prisma.rideOffer.findFirst.mockResolvedValue(null);
   prisma.driver.findMany.mockResolvedValue([]);
+  prisma.driver.findUnique.mockResolvedValue(null);
   prisma.driver.update.mockResolvedValue({});
 
   presence.currentStatus.mockResolvedValue(null);
@@ -216,8 +218,15 @@ async function sweepPresence(
   mocks: Mocks,
   drivers: unknown[],
   statuses: Record<string, string | null>,
+  freshDrivers: unknown[] = drivers,
 ): Promise<void> {
   mocks.prisma.driver.findMany.mockResolvedValue(drivers);
+  mocks.prisma.driver.findUnique.mockImplementation(
+    async (args: { where: { id: string } }) =>
+      freshDrivers.find(
+        (driver) => (driver as { id: string }).id === args.where.id,
+      ) ?? null,
+  );
   mocks.presence.currentStatus.mockImplementation(
     async (id: string) => statuses[id] ?? null,
   );
@@ -450,6 +459,36 @@ describe("DispatchScheduler", () => {
       );
     });
 
+    it("revalidates the DB offer under the lock before releasing", async () => {
+      const mocks = createScheduler();
+      mocks.redis.client.scan.mockResolvedValueOnce([
+        "0",
+        ["driver:driver-1:offer"],
+      ]);
+      mocks.redis.client.get.mockResolvedValue("ride-1");
+      mocks.prisma.rideOffer.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          expiresAt: new Date(now.getTime() + 5_000),
+        });
+
+      await mocks.scheduler.sweepOnce();
+
+      expect(mocks.prisma.rideOffer.findFirst).toHaveBeenCalledTimes(2);
+      expect(mocks.redis.tryLock).toHaveBeenCalledWith(
+        "lock:driver:driver-1",
+        DISPATCH_LOCK_TTL_MS,
+      );
+      expect(
+        mocks.prisma.rideOffer.findFirst.mock.invocationCallOrder[1],
+      ).toBeGreaterThan(mocks.redis.tryLock.mock.invocationCallOrder[0]);
+      expect(mocks.presence.releaseOffer).not.toHaveBeenCalled();
+      expect(mocks.redis.unlock).toHaveBeenCalledWith(
+        "lock:driver:driver-1",
+        "token:lock:driver:driver-1",
+      );
+    });
+
     it("skips cleanup when the driver lock is held", async () => {
       const mocks = createScheduler();
       mocks.redis.client.scan.mockResolvedValueOnce([
@@ -596,6 +635,7 @@ describe("DispatchScheduler", () => {
       expect(mocks.presence.currentStatus).toHaveBeenCalledTimes(0);
 
       mocks.prisma.driver.findMany.mockResolvedValue([driverRow()]);
+      mocks.prisma.driver.findUnique.mockResolvedValue(driverRow());
       setTick(mocks.scheduler, PRESENCE_SWEEP_EVERY_TICKS - 1);
       await mocks.scheduler.sweepOnce();
       expect(mocks.presence.currentStatus).toHaveBeenCalledWith(driverId);
@@ -623,6 +663,57 @@ describe("DispatchScheduler", () => {
           },
         },
       });
+    });
+
+    it("re-fetches driver state and Redis status under the lock before branching", async () => {
+      const mocks = createScheduler();
+      const stale = driverRow({ status: "IDLE", rides: [] });
+      const fresh = driverRow({
+        status: "BUSY",
+        rides: [{ id: "ride-1" }],
+      });
+
+      await sweepPresence(
+        mocks,
+        [stale],
+        { [driverId]: "BUSY" },
+        [fresh],
+      );
+
+      expect(mocks.redis.tryLock).toHaveBeenCalledWith(
+        `lock:driver:${driverId}`,
+        DISPATCH_LOCK_TTL_MS,
+      );
+      expect(mocks.prisma.driver.findUnique).toHaveBeenCalledWith({
+        where: { id: driverId },
+        select: {
+          id: true,
+          status: true,
+          cityId: true,
+          currentLatitude: true,
+          currentLongitude: true,
+          rides: {
+            where: { status: { in: ["ACCEPTED", "IN_PROGRESS"] } },
+            select: { id: true },
+            take: 1,
+          },
+        },
+      });
+      expect(
+        mocks.prisma.driver.findUnique.mock.invocationCallOrder[0],
+      ).toBeGreaterThan(mocks.redis.tryLock.mock.invocationCallOrder[0]);
+      expect(
+        mocks.presence.currentStatus.mock.invocationCallOrder[0],
+      ).toBeGreaterThan(mocks.redis.tryLock.mock.invocationCallOrder[0]);
+      expect(mocks.redis.client.set).not.toHaveBeenCalled();
+      expect(mocks.presence.addToGeo).not.toHaveBeenCalled();
+      expect(mocks.presence.setBusy).not.toHaveBeenCalled();
+      expect(mocks.presence.setOffline).not.toHaveBeenCalled();
+      expect(mocks.prisma.driver.update).not.toHaveBeenCalled();
+      expect(mocks.redis.unlock).toHaveBeenCalledWith(
+        `lock:driver:${driverId}`,
+        `token:lock:driver:${driverId}`,
+      );
     });
 
     it("marks a stale idle driver offline and removes them from GEO", async () => {
