@@ -6,11 +6,16 @@ import { CityService } from "../cities/city.service";
 import { DomainException } from "../common/exceptions/domain.exception";
 import { haversineKm } from "../common/geo";
 import { DispatchService } from "../dispatch/dispatch.service";
+import { PresenceService } from "../dispatch/presence.service";
 import { mapPayment, mapRide } from "../drivers/driver.mapper";
-import { driverRideInclude } from "../drivers/driver.select";
+import {
+  driverRideInclude,
+  type DriverRideRow,
+} from "../drivers/driver.select";
 import type { Paginated, Ride } from "../drivers/drivers.types";
 import { Prisma } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
+import { RealtimeGateway } from "../realtime/realtime.gateway";
 import type {
   CompleteRideInput,
   CreateRideInput,
@@ -98,6 +103,78 @@ function parseRideHistorySort(
   return { [field]: direction } as Prisma.RideOrderByWithRelationInput;
 }
 
+function stringifyPrismaMeta(value: unknown): string {
+  if (typeof value === "string") {
+    return value;
+  }
+
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item)).join(",");
+  }
+
+  if (value === undefined || value === null) {
+    return "";
+  }
+
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    return String(value);
+  }
+}
+
+/**
+ * The partial unique indexes are the final guard against two accepts claiming
+ * the same driver or ride. They should be unreachable behind the conditional
+ * updates, but when Postgres wins the race we surface a conflict rather than a
+ * 500. Unrelated unique violations are rethrown untouched.
+ */
+function mapAcceptUniqueConflict(error: unknown): never {
+  if (
+    error instanceof Prisma.PrismaClientKnownRequestError &&
+    error.code === "P2002"
+  ) {
+    const meta = error.meta as
+      | { target?: unknown; constraint?: unknown }
+      | undefined;
+    const identifiers = `${stringifyPrismaMeta(
+      meta?.constraint,
+    )} ${stringifyPrismaMeta(meta?.target)}`;
+
+    // Check explicit index names first so the ride index is not mistaken for
+    // the driver index by the field-name fallback.
+    if (identifiers.includes("RideOffer_one_active_per_ride")) {
+      throw new DomainException(
+        409,
+        "RIDE_NOT_AVAILABLE",
+        "This ride is no longer available",
+      );
+    }
+
+    if (
+      identifiers.includes("Ride_one_active_per_driver") ||
+      identifiers.includes("RideOffer_one_active_per_driver") ||
+      identifiers.includes("driverId")
+    ) {
+      throw new DomainException(
+        409,
+        "DRIVER_NOT_AVAILABLE",
+        "Driver is not available to accept a ride",
+      );
+    }
+
+    if (identifiers.includes("rideId")) {
+      throw new DomainException(
+        409,
+        "RIDE_NOT_AVAILABLE",
+        "This ride is no longer available",
+      );
+    }
+  }
+
+  throw error;
+}
+
 @Injectable()
 export class RidesService {
   private readonly logger = new Logger(RidesService.name);
@@ -108,6 +185,8 @@ export class RidesService {
     private readonly routing: RoutingService,
     private readonly cities: CityService,
     private readonly dispatch: DispatchService,
+    private readonly presence: PresenceService,
+    private readonly realtime: RealtimeGateway,
   ) {}
 
   async estimate(dto: EstimateRideInput): Promise<FareEstimate> {
@@ -303,61 +382,78 @@ export class RidesService {
     rideId: string,
     expectedFare?: number,
   ): Promise<Ride> {
-    const ride = await this.prisma.$transaction(async (tx) => {
-      const driver = await this.requireAvailableDriver(tx, userId);
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+      select: {
+        id: true,
+        status: true,
+        cityId: true,
+        vehicle: { select: { approvalStatus: true } },
+      },
+    });
 
-      // Serialize this driver's accept attempts across API instances. The
-      // conditional availability update below is the second guard against two
-      // requests both claiming a ride for the same driver.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`driver:${driver.id}`}))`;
+    if (!driver) {
+      throw new DomainException(
+        404,
+        "DRIVER_PROFILE_NOT_FOUND",
+        "Driver profile not found",
+      );
+    }
 
-      const currentDriver = await this.requireAvailableDriver(tx, userId);
-      const activeRide = await tx.ride.findFirst({
-        where: {
-          driverId: currentDriver.id,
-          status: { in: ["ACCEPTED", "IN_PROGRESS"] },
-        },
-        select: { id: true },
-      });
+    if (
+      driver.status !== "IDLE" ||
+      driver.vehicle?.approvalStatus !== "APPROVED"
+    ) {
+      throw new DomainException(
+        409,
+        "DRIVER_NOT_AVAILABLE",
+        "Driver is not available to accept a ride",
+      );
+    }
 
-      if (activeRide) {
-        throw new DomainException(
-          409,
-          "DRIVER_NOT_AVAILABLE",
-          "You already have an active ride",
-        );
-      }
+    let ride: DriverRideRow;
 
-      const requestedRide = await tx.ride.findUnique({
-        where: { id: rideId },
-        select: {
-          id: true,
-          status: true,
-          driverId: true,
-          estimatedFare: true,
-        },
-      });
+    try {
+      // Postgres is the final authority. The conditional updates reserve the
+      // driver, ride, and offer atomically; the partial unique indexes back
+      // them up if two accepts still reach Postgres at the same time.
+      ride = await this.prisma.$transaction(async (tx) => {
+        const requestedRide = await tx.ride.findUnique({
+          where: { id: rideId },
+          select: {
+            id: true,
+            status: true,
+            driverId: true,
+            estimatedFare: true,
+            cityId: true,
+            riderId: true,
+          },
+        });
 
-      if (!requestedRide) {
-        throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
-      }
+        if (!requestedRide) {
+          throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+        }
 
-      const offer = await tx.rideOffer.findUnique({
-        where: {
-          rideId_driverId: { rideId, driverId: currentDriver.id },
-        },
-      });
-
-      if (offer) {
         if (
-          expectedFare === undefined ||
-          !offer.fareAtOffer.equals(expectedFare) ||
-          !requestedRide.estimatedFare.equals(expectedFare)
+          requestedRide.status !== "REQUESTED" ||
+          requestedRide.driverId !== null
         ) {
           throw new DomainException(
             409,
-            "RIDE_OFFER_CHANGED",
-            "The fare changed. Review the new offer before accepting.",
+            "RIDE_NOT_AVAILABLE",
+            "This ride is no longer available",
+          );
+        }
+
+        const offer = await tx.rideOffer.findUnique({
+          where: { rideId_driverId: { rideId, driverId: driver.id } },
+        });
+
+        if (!offer) {
+          throw new DomainException(
+            409,
+            "RIDE_OFFER_NOT_FOUND",
+            "Ride offer not found",
           );
         }
 
@@ -376,64 +472,89 @@ export class RidesService {
             "This ride offer has expired",
           );
         }
-      }
 
-      const reserved = await tx.driver.updateMany({
-        where: {
-          id: currentDriver.id,
-          isOnline: true,
-          isAvailable: true,
-        },
-        data: { isAvailable: false },
-      });
+        if (
+          expectedFare === undefined ||
+          !offer.fareAtOffer.equals(expectedFare) ||
+          !requestedRide.estimatedFare.equals(expectedFare)
+        ) {
+          throw new DomainException(
+            409,
+            "RIDE_OFFER_CHANGED",
+            "The fare changed. Review the new offer before accepting.",
+          );
+        }
 
-      if (reserved.count === 0) {
-        throw new DomainException(
-          409,
-          "DRIVER_NOT_AVAILABLE",
-          "Driver is not available to accept a ride",
-        );
-      }
+        const reservedDriver = await tx.driver.updateMany({
+          where: { id: driver.id, status: "IDLE" },
+          data: { status: "BUSY", isOnline: true, isAvailable: false },
+        });
 
-      if (
-        requestedRide.status !== "REQUESTED" ||
-        requestedRide.driverId !== null
-      ) {
-        throw new DomainException(
-          409,
-          "RIDE_NOT_AVAILABLE",
-          "This ride is no longer available",
-        );
-      }
+        if (reservedDriver.count === 0) {
+          throw new DomainException(
+            409,
+            "DRIVER_NOT_AVAILABLE",
+            "Driver is not available to accept a ride",
+          );
+        }
 
-      const accepted = await tx.ride.updateMany({
-        where: { id: rideId, status: "REQUESTED", driverId: null },
-        data: {
-          driverId: currentDriver.id,
-          status: "ACCEPTED",
-          acceptedAt: new Date(),
-        },
-      });
+        const reservedRide = await tx.ride.updateMany({
+          where: { id: rideId, status: "REQUESTED", driverId: null },
+          data: {
+            driverId: driver.id,
+            status: "ACCEPTED",
+            acceptedAt: new Date(),
+            dispatchExhaustedAt: null,
+          },
+        });
 
-      if (accepted.count === 0) {
-        throw new DomainException(
-          409,
-          "RIDE_NOT_AVAILABLE",
-          "This ride is no longer available",
-        );
-      }
+        if (reservedRide.count === 0) {
+          throw new DomainException(
+            409,
+            "RIDE_NOT_AVAILABLE",
+            "This ride is no longer available",
+          );
+        }
 
-      if (offer) {
-        await tx.rideOffer.update({
-          where: { id: offer.id },
+        const resolved = await tx.rideOffer.updateMany({
+          where: { id: offer.id, resolution: null },
           data: { resolution: "ACCEPTED", resolvedAt: new Date() },
         });
-      }
 
-      return tx.ride.findUniqueOrThrow({
-        where: { id: rideId },
-        include: driverRideInclude,
+        if (resolved.count === 0) {
+          throw new DomainException(
+            409,
+            "RIDE_OFFER_UNAVAILABLE",
+            "This ride offer is no longer available",
+          );
+        }
+
+        return tx.ride.findUniqueOrThrow({
+          where: { id: rideId },
+          include: driverRideInclude,
+        });
       });
+    } catch (error) {
+      throw mapAcceptUniqueConflict(error);
+    }
+
+    try {
+      await this.presence.acceptOffer(driver.id, rideId);
+      if (driver.cityId) {
+        await this.presence.removeFromGeo(driver.cityId, driver.id);
+      }
+    } catch (error) {
+      // Postgres is authoritative. A Redis outage must not turn a committed
+      // acceptance into a client-visible failure; the scheduler reconciles it.
+      this.logger.error(
+        `Presence cleanup failed after accepting ride ${rideId} for driver ${driver.id}`,
+        error,
+      );
+    }
+
+    this.realtime.emitRideUpdated(ride.riderId, driver.id, {
+      rideId,
+      status: "ACCEPTED",
     });
 
     return mapRide(ride);

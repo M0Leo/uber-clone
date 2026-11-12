@@ -2,6 +2,7 @@ import { Logger } from "@nestjs/common";
 
 import { DomainException } from "../../src/common/exceptions/domain.exception";
 import { Prisma } from "../../src/generated/prisma/client";
+import { acceptRideSchema } from "../../src/rides/dto/ride.schemas";
 import { RidesService } from "../../src/rides/rides.service";
 
 jest.mock("@nestjs/config", () => ({
@@ -14,6 +15,14 @@ jest.mock("../../src/prisma/prisma.service", () => ({
 
 jest.mock("../../src/dispatch/dispatch.service", () => ({
   DispatchService: class DispatchService {},
+}));
+
+jest.mock("../../src/dispatch/presence.service", () => ({
+  PresenceService: class PresenceService {},
+}));
+
+jest.mock("../../src/realtime/realtime.gateway", () => ({
+  RealtimeGateway: class RealtimeGateway {},
 }));
 
 const now = new Date("2026-11-04T12:00:00.000Z");
@@ -56,12 +65,19 @@ function vehicleRow(overrides: Record<string, unknown> = {}) {
 }
 
 function driverRow(overrides: Record<string, unknown> = {}) {
+  const isOnline = overrides.isOnline ?? true;
+  const isAvailable = overrides.isAvailable ?? true;
+  const derivedStatus =
+    isOnline === false ? "OFFLINE" : isAvailable === false ? "BUSY" : "IDLE";
+
   return {
     id: "driver-1",
     userId: "user-1",
     licenseNumber: "LIC-123",
-    isOnline: true,
-    isAvailable: true,
+    isOnline,
+    isAvailable,
+    status: derivedStatus,
+    cityId: "city-1",
     rating: new Prisma.Decimal("4.80"),
     totalRides: 10,
     currentLatitude: null,
@@ -177,6 +193,7 @@ function createTxMock() {
       findUnique: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
     },
     payment: {
       create: jest.fn(),
@@ -221,15 +238,33 @@ function createService() {
   const dispatch = {
     dispatchRide: jest.fn().mockResolvedValue(undefined),
   };
+  const presence = {
+    acceptOffer: jest.fn().mockResolvedValue(undefined),
+    removeFromGeo: jest.fn().mockResolvedValue(undefined),
+  };
+  const realtime = {
+    emitRideUpdated: jest.fn(),
+  };
   const service = new RidesService(
     prisma as never,
     config as never,
     routing as never,
     cities as never,
     dispatch as never,
+    presence as never,
+    realtime as never,
   );
 
-  return { prisma, tx, service, routing, cities, dispatch };
+  return {
+    prisma,
+    tx,
+    service,
+    routing,
+    cities,
+    dispatch,
+    presence,
+    realtime,
+  };
 }
 
 type DriverActions = {
@@ -584,17 +619,38 @@ describe("RidesService getRideHistory", () => {
   });
 });
 
+describe("acceptRideSchema", () => {
+  it("requires an expected fare", () => {
+    const missing = acceptRideSchema.safeParse({});
+
+    expect(missing.success).toBe(false);
+    if (!missing.success) {
+      expect(missing.error.issues[0]?.path).toEqual(["expectedFare"]);
+    }
+    expect(acceptRideSchema.safeParse({ expectedFare: 96 }).success).toBe(true);
+  });
+
+  it("rejects a non-positive expected fare", () => {
+    expect(acceptRideSchema.safeParse({ expectedFare: 0 }).success).toBe(false);
+    expect(acceptRideSchema.safeParse({ expectedFare: -1 }).success).toBe(false);
+  });
+});
+
 describe("RidesService driver actions", () => {
   afterEach(() => {
     jest.useRealTimers();
+    jest.restoreAllMocks();
   });
 
   describe("acceptRide", () => {
-    it("claims an open ride and makes the driver unavailable", async () => {
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(driverRow());
-      tx.driver.updateMany.mockResolvedValue({ count: 1 });
-      tx.ride.findFirst.mockResolvedValue(null);
+    beforeEach(() => {
+      jest.useFakeTimers().setSystemTime(now);
+    });
+
+    function primeAccept(
+      tx: ReturnType<typeof createTxMock>,
+      counts: { driver?: number; ride?: number; offer?: number } = {},
+    ) {
       tx.ride.findUnique.mockResolvedValue(
         rideRow({
           status: "REQUESTED",
@@ -603,133 +659,187 @@ describe("RidesService driver actions", () => {
           driver: null,
         }),
       );
-      tx.ride.updateMany.mockResolvedValue({ count: 1 });
+      tx.rideOffer.findUnique.mockResolvedValue(offerRow());
+      tx.driver.updateMany.mockResolvedValue({ count: counts.driver ?? 1 });
+      tx.ride.updateMany.mockResolvedValue({ count: counts.ride ?? 1 });
+      tx.rideOffer.updateMany.mockResolvedValue({ count: counts.offer ?? 1 });
       tx.ride.findUniqueOrThrow.mockResolvedValue(rideRow());
+    }
+
+    function uniqueConstraintError(meta: Record<string, unknown>) {
+      return new Prisma.PrismaClientKnownRequestError(
+        "Unique constraint failed",
+        {
+          code: "P2002",
+          clientVersion: "test",
+          meta,
+        },
+      );
+    }
+
+    it("reserves the driver, ride, and offer, then clears presence after commit", async () => {
+      jest.useFakeTimers().setSystemTime(now);
+      const { prisma, tx, service, presence, realtime } = createService();
+      const order: string[] = [];
+      prisma.$transaction.mockImplementation(async (callback) => {
+        const result = await callback(tx);
+        order.push("commit");
+        return result;
+      });
+      presence.acceptOffer.mockImplementation(async () => {
+        order.push("presence");
+      });
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      primeAccept(tx);
 
       const result = await driverActions(service).acceptRide(
         "user-1",
         "ride-1",
+        96,
       );
 
+      expect(prisma.driver.findUnique).toHaveBeenCalledWith({
+        where: { userId: "user-1" },
+        select: {
+          id: true,
+          status: true,
+          cityId: true,
+          vehicle: { select: { approvalStatus: true } },
+        },
+      });
+      expect(tx.driver.updateMany).toHaveBeenCalledWith({
+        where: { id: "driver-1", status: "IDLE" },
+        data: { status: "BUSY", isOnline: true, isAvailable: false },
+      });
+      expect(tx.ride.updateMany).toHaveBeenCalledWith({
+        where: { id: "ride-1", status: "REQUESTED", driverId: null },
+        data: {
+          driverId: "driver-1",
+          status: "ACCEPTED",
+          acceptedAt: now,
+          dispatchExhaustedAt: null,
+        },
+      });
+      expect(tx.rideOffer.updateMany).toHaveBeenCalledWith({
+        where: { id: "offer-1", resolution: null },
+        data: { resolution: "ACCEPTED", resolvedAt: now },
+      });
+      expect(order).toEqual(["commit", "presence"]);
+      expect(presence.acceptOffer).toHaveBeenCalledWith("driver-1", "ride-1");
+      expect(presence.removeFromGeo).toHaveBeenCalledWith(
+        "city-1",
+        "driver-1",
+      );
+      expect(realtime.emitRideUpdated).toHaveBeenCalledWith(
+        "rider-1",
+        "driver-1",
+        { rideId: "ride-1", status: "ACCEPTED" },
+      );
       expect(result).toMatchObject({
         id: "ride-1",
         status: "ACCEPTED",
         driverId: "driver-1",
         acceptedAt: now.toISOString(),
       });
-      expect(tx.driver.updateMany).toHaveBeenCalledWith({
-        where: { id: "driver-1", isOnline: true, isAvailable: true },
-        data: { isAvailable: false },
-      });
-      expect(tx.ride.updateMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            id: "ride-1",
-            status: "REQUESTED",
-            driverId: null,
-          }),
-          data: expect.objectContaining({
-            driverId: "driver-1",
-            status: "ACCEPTED",
-          }),
-        }),
-      );
     });
 
-    it("rejects an unavailable driver", async () => {
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(driverRow({ isAvailable: false }));
+    it("rejects an unknown driver profile before opening a transaction", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(null);
 
       await expectDomainError(
-        driverActions(service).acceptRide("user-1", "ride-1"),
-        "DRIVER_NOT_AVAILABLE",
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "DRIVER_PROFILE_NOT_FOUND",
       );
-      expect(tx.ride.updateMany).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
-    it("rejects a driver without an approved vehicle", async () => {
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(
-        driverRow({ vehicle: vehicleRow({ approvalStatus: "PENDING" }) }),
-      );
-
-      await expectDomainError(
-        driverActions(service).acceptRide("user-1", "ride-1"),
-        "DRIVER_NOT_AVAILABLE",
-      );
-      expect(tx.ride.updateMany).not.toHaveBeenCalled();
-    });
-
-    it("rejects a driver who already has an active ride", async () => {
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(driverRow());
-      tx.driver.updateMany.mockResolvedValue({ count: 1 });
-      tx.ride.findFirst.mockResolvedValue({ id: "active-ride" });
-
-      await expectDomainError(
-        driverActions(service).acceptRide("user-1", "ride-1"),
-        "DRIVER_NOT_AVAILABLE",
-      );
-      expect(tx.ride.updateMany).not.toHaveBeenCalled();
-    });
-
-    it("reports a lost race when another driver claims the ride first", async () => {
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(driverRow());
-      tx.driver.updateMany.mockResolvedValue({ count: 1 });
-      tx.ride.findFirst.mockResolvedValue(null);
-      tx.ride.findUnique.mockResolvedValue(
-        rideRow({
-          status: "REQUESTED",
-          driverId: null,
-          acceptedAt: null,
-          driver: null,
-        }),
-      );
-      tx.ride.updateMany.mockResolvedValue({ count: 0 });
-
-      await expectDomainError(
-        driverActions(service).acceptRide("user-1", "ride-1"),
-        "RIDE_NOT_AVAILABLE",
-      );
-      expect(tx.ride.findUniqueOrThrow).not.toHaveBeenCalled();
-    });
-
-    it("rejects an accept after the offer deadline", async () => {
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(driverRow());
-      tx.ride.findUnique.mockResolvedValue(
-        rideRow({ status: "REQUESTED", driverId: null, acceptedAt: null }),
-      );
-      tx.rideOffer.findUnique.mockResolvedValue(
-        offerRow({ expiresAt: new Date(now.getTime() - 1_000) }),
+    it("rejects a busy driver before opening a transaction", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({ status: "BUSY", isOnline: true, isAvailable: false }),
       );
 
       await expectDomainError(
         driverActions(service).acceptRide("user-1", "ride-1", 96),
-        "RIDE_OFFER_EXPIRED",
+        "DRIVER_NOT_AVAILABLE",
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it("rejects a driver with an unapproved vehicle before opening a transaction", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({ vehicle: vehicleRow({ approvalStatus: "PENDING" }) }),
+      );
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "DRIVER_NOT_AVAILABLE",
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it("rejects an unknown ride without touching the driver or presence", async () => {
+      const { prisma, tx, service, presence, realtime } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      tx.ride.findUnique.mockResolvedValue(null);
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "RIDE_NOT_FOUND",
+      );
+      expect(tx.driver.updateMany).not.toHaveBeenCalled();
+      expect(presence.acceptOffer).not.toHaveBeenCalled();
+      expect(realtime.emitRideUpdated).not.toHaveBeenCalled();
+    });
+
+    it("rejects a ride that is no longer requested", async () => {
+      const { prisma, tx, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      tx.ride.findUnique.mockResolvedValue(
+        rideRow({ status: "ACCEPTED", driverId: "driver-2" }),
+      );
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "RIDE_NOT_AVAILABLE",
       );
       expect(tx.driver.updateMany).not.toHaveBeenCalled();
     });
 
-    it("rejects an accept when the fare changed", async () => {
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(driverRow());
+    it("rejects a requested ride already assigned to another driver", async () => {
+      const { prisma, tx, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      tx.ride.findUnique.mockResolvedValue(
+        rideRow({ status: "REQUESTED", driverId: "driver-2" }),
+      );
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "RIDE_NOT_AVAILABLE",
+      );
+      expect(tx.driver.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("rejects an accept without an offer", async () => {
+      const { prisma, tx, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
       tx.ride.findUnique.mockResolvedValue(
         rideRow({ status: "REQUESTED", driverId: null, acceptedAt: null }),
       );
-      tx.rideOffer.findUnique.mockResolvedValue(offerRow());
+      tx.rideOffer.findUnique.mockResolvedValue(null);
 
       await expectDomainError(
-        driverActions(service).acceptRide("user-1", "ride-1", 90),
-        "RIDE_OFFER_CHANGED",
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "RIDE_OFFER_NOT_FOUND",
       );
-      expect(tx.ride.updateMany).not.toHaveBeenCalled();
+      expect(tx.driver.updateMany).not.toHaveBeenCalled();
     });
 
     it("rejects an already resolved offer", async () => {
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(driverRow());
+      const { prisma, tx, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
       tx.ride.findUnique.mockResolvedValue(
         rideRow({ status: "REQUESTED", driverId: null, acceptedAt: null }),
       );
@@ -744,25 +854,200 @@ describe("RidesService driver actions", () => {
       expect(tx.driver.updateMany).not.toHaveBeenCalled();
     });
 
-    it("marks the offer accepted on a successful accept", async () => {
-      jest.useFakeTimers().setSystemTime(now);
-      const { tx, service } = createService();
-      tx.driver.findUnique.mockResolvedValue(driverRow());
+    it("rejects an accept after the offer deadline", async () => {
+      const { prisma, tx, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      tx.ride.findUnique.mockResolvedValue(
+        rideRow({ status: "REQUESTED", driverId: null, acceptedAt: null }),
+      );
+      tx.rideOffer.findUnique.mockResolvedValue(
+        offerRow({ expiresAt: new Date(now.getTime() - 1_000) }),
+      );
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "RIDE_OFFER_EXPIRED",
+      );
+      expect(tx.driver.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("rejects an accept when the caller omits the displayed fare", async () => {
+      const { prisma, tx, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
       tx.ride.findUnique.mockResolvedValue(
         rideRow({ status: "REQUESTED", driverId: null, acceptedAt: null }),
       );
       tx.rideOffer.findUnique.mockResolvedValue(offerRow());
-      tx.driver.updateMany.mockResolvedValue({ count: 1 });
-      tx.ride.findFirst.mockResolvedValue(null);
-      tx.ride.updateMany.mockResolvedValue({ count: 1 });
-      tx.ride.findUniqueOrThrow.mockResolvedValue(rideRow());
 
-      await driverActions(service).acceptRide("user-1", "ride-1", 96);
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", undefined),
+        "RIDE_OFFER_CHANGED",
+      );
+      expect(tx.driver.updateMany).not.toHaveBeenCalled();
+    });
 
-      expect(tx.rideOffer.update).toHaveBeenCalledWith({
-        where: { id: "offer-1" },
-        data: { resolution: "ACCEPTED", resolvedAt: expect.any(Date) },
+    it("rejects an accept when the fare changed", async () => {
+      const { prisma, tx, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      tx.ride.findUnique.mockResolvedValue(
+        rideRow({ status: "REQUESTED", driverId: null, acceptedAt: null }),
+      );
+      tx.rideOffer.findUnique.mockResolvedValue(offerRow());
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 90),
+        "RIDE_OFFER_CHANGED",
+      );
+      expect(tx.driver.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("rejects a concurrent accept when the driver can no longer be reserved", async () => {
+      const { prisma, tx, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      primeAccept(tx, { driver: 0 });
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "DRIVER_NOT_AVAILABLE",
+      );
+      expect(tx.ride.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("rejects a lost ride race without resolving the offer or clearing presence", async () => {
+      const { prisma, tx, service, presence, realtime } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      primeAccept(tx, { ride: 0 });
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "RIDE_NOT_AVAILABLE",
+      );
+      expect(tx.rideOffer.updateMany).not.toHaveBeenCalled();
+      expect(tx.ride.findUniqueOrThrow).not.toHaveBeenCalled();
+      expect(presence.acceptOffer).not.toHaveBeenCalled();
+      expect(realtime.emitRideUpdated).not.toHaveBeenCalled();
+    });
+
+    it("rejects a lost offer race without clearing presence", async () => {
+      const { prisma, tx, service, presence, realtime } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      primeAccept(tx, { offer: 0 });
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "RIDE_OFFER_UNAVAILABLE",
+      );
+      expect(tx.ride.findUniqueOrThrow).not.toHaveBeenCalled();
+      expect(presence.acceptOffer).not.toHaveBeenCalled();
+      expect(realtime.emitRideUpdated).not.toHaveBeenCalled();
+    });
+
+    it("logs a post-commit presence failure without rejecting the accepted ride", async () => {
+      const errorSpy = jest
+        .spyOn(Logger.prototype, "error")
+        .mockImplementation(() => undefined);
+      const { prisma, tx, service, presence, realtime } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      primeAccept(tx);
+      const failure = new Error("redis unavailable");
+      presence.acceptOffer.mockRejectedValue(failure);
+
+      const result = await driverActions(service).acceptRide(
+        "user-1",
+        "ride-1",
+        96,
+      );
+
+      expect(result).toMatchObject({
+        id: "ride-1",
+        status: "ACCEPTED",
+        driverId: "driver-1",
       });
+      expect(errorSpy).toHaveBeenCalledWith(
+        "Presence cleanup failed after accepting ride ride-1 for driver driver-1",
+        failure,
+      );
+      expect(realtime.emitRideUpdated).toHaveBeenCalledWith(
+        "rider-1",
+        "driver-1",
+        { rideId: "ride-1", status: "ACCEPTED" },
+      );
+    });
+
+    it("maps a unique driver index conflict to DRIVER_NOT_AVAILABLE", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      prisma.$transaction.mockRejectedValue(
+        uniqueConstraintError({ target: ["driverId"] }),
+      );
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "DRIVER_NOT_AVAILABLE",
+      );
+    });
+
+    it("maps the active ride driver index conflict to DRIVER_NOT_AVAILABLE", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      prisma.$transaction.mockRejectedValue(
+        uniqueConstraintError({ constraint: "Ride_one_active_per_driver" }),
+      );
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "DRIVER_NOT_AVAILABLE",
+      );
+    });
+
+    it("maps the active offer ride index conflict to RIDE_NOT_AVAILABLE", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      prisma.$transaction.mockRejectedValue(
+        uniqueConstraintError({ constraint: "RideOffer_one_active_per_ride" }),
+      );
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "RIDE_NOT_AVAILABLE",
+      );
+    });
+
+    it("maps a unique ride target conflict to RIDE_NOT_AVAILABLE", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      prisma.$transaction.mockRejectedValue(
+        uniqueConstraintError({ target: ["rideId"] }),
+      );
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "RIDE_NOT_AVAILABLE",
+      );
+    });
+
+    it("rethrows unrelated P2002 conflicts unchanged", async () => {
+      const { prisma, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      const failure = uniqueConstraintError({ target: ["email"] });
+      prisma.$transaction.mockRejectedValue(failure);
+
+      await expect(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+      ).rejects.toBe(failure);
+    });
+
+    it("rethrows non-P2002 transaction failures unchanged", async () => {
+      const { prisma, service, presence, realtime } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      const failure = new Error("database unavailable");
+      prisma.$transaction.mockRejectedValue(failure);
+
+      await expect(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+      ).rejects.toBe(failure);
+      expect(presence.acceptOffer).not.toHaveBeenCalled();
+      expect(realtime.emitRideUpdated).not.toHaveBeenCalled();
     });
   });
 

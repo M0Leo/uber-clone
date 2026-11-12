@@ -43,11 +43,9 @@ export const updateRideFareSchema = z.object({
   fare: z.number().int().min(1).max(1_000_000),
 });
 
-export const acceptRideSchema = z
-  .object({
-    expectedFare: z.number().positive().optional(),
-  })
-  .default({});
+export const acceptRideSchema = z.object({
+  expectedFare: z.number().positive(),
+});
 
 export const completeRideSchema = z.object({
   actualDistance: z
