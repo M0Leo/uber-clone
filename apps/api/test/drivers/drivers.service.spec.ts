@@ -855,6 +855,47 @@ describe("DriversService", () => {
       );
     });
 
+    it("keeps a driver with an active ride BUSY even when redis reports OFFERED", async () => {
+      const { prisma, cities, presence, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({
+          status: "IDLE",
+          isOnline: true,
+          isAvailable: true,
+          cityId: "city-old",
+        }),
+      );
+      cities.resolve.mockResolvedValue(cityRow({ id: "city-new" }));
+      presence.currentStatus.mockResolvedValue("OFFERED");
+      prisma.ride.count.mockResolvedValue(1);
+      prisma.driver.update.mockResolvedValue({
+        currentLatitude: new Prisma.Decimal("30.04441960"),
+        currentLongitude: new Prisma.Decimal("31.23571160"),
+        lastLocationUpdate: now,
+      });
+
+      await service.updateLocation("user-1", {
+        latitude: 30.0444196,
+        longitude: 31.2357116,
+      });
+
+      expect(prisma.driver.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            cityId: "city-new",
+            status: "BUSY",
+            isOnline: true,
+            isAvailable: false,
+          }),
+        }),
+      );
+      expect(presence.addToGeo).not.toHaveBeenCalled();
+      expect(presence.removeFromGeo).toHaveBeenCalledWith(
+        "city-old",
+        "driver-1",
+      );
+    });
+
     it("does not add a BUSY driver to GEO", async () => {
       const { prisma, cities, presence, service } = createService();
       prisma.driver.findUnique.mockResolvedValue(

@@ -335,11 +335,15 @@ export class DriversService {
       nextStatus = hasActiveRide ? "BUSY" : "OFFLINE";
       nextOnline = hasActiveRide;
       nextAvailable = false;
+    } else if (hasActiveRide) {
+      nextStatus = "BUSY";
+      nextOnline = true;
+      nextAvailable = false;
     } else if (status === "OFFERED") {
       nextStatus = "IDLE";
       nextOnline = true;
       nextAvailable = true;
-    } else if (status === "BUSY" || hasActiveRide) {
+    } else if (status === "BUSY") {
       nextStatus = "BUSY";
       nextOnline = true;
       nextAvailable = false;
