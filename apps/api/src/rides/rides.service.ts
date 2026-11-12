@@ -1,9 +1,11 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 
 import type { AuthUser } from "../auth/types/auth-user.type";
+import { CityService } from "../cities/city.service";
 import { DomainException } from "../common/exceptions/domain.exception";
 import { haversineKm } from "../common/geo";
+import { DispatchService } from "../dispatch/dispatch.service";
 import { mapPayment, mapRide } from "../drivers/driver.mapper";
 import { driverRideInclude } from "../drivers/driver.select";
 import type { Paginated, Ride } from "../drivers/drivers.types";
@@ -98,10 +100,14 @@ function parseRideHistorySort(
 
 @Injectable()
 export class RidesService {
+  private readonly logger = new Logger(RidesService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
     private readonly routing: RoutingService,
+    private readonly cities: CityService,
+    private readonly dispatch: DispatchService,
   ) {}
 
   async estimate(dto: EstimateRideInput): Promise<FareEstimate> {
@@ -122,6 +128,10 @@ export class RidesService {
       dto.dropoff,
       readPricingConfig(this.config),
       route,
+    );
+    const city = await this.cities.require(
+      dto.pickup.latitude,
+      dto.pickup.longitude,
     );
 
     const ride = await this.prisma.$transaction(async (tx) => {
@@ -150,6 +160,7 @@ export class RidesService {
       return tx.ride.create({
         data: {
           riderId: userId,
+          cityId: city.id,
           status: "REQUESTED",
           paymentMethod: dto.paymentMethod,
           currency: estimate.currency,
@@ -170,6 +181,10 @@ export class RidesService {
         },
         include: driverRideInclude,
       });
+    });
+
+    void this.dispatch.dispatchRide(ride.id).catch((error) => {
+      this.logger.error(`Initial dispatch failed for ride ${ride.id}`, error);
     });
 
     return mapRide(ride);

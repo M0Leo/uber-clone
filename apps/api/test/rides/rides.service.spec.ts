@@ -1,3 +1,6 @@
+import { Logger } from "@nestjs/common";
+
+import { DomainException } from "../../src/common/exceptions/domain.exception";
 import { Prisma } from "../../src/generated/prisma/client";
 import { RidesService } from "../../src/rides/rides.service";
 
@@ -7,6 +10,10 @@ jest.mock("@nestjs/config", () => ({
 
 jest.mock("../../src/prisma/prisma.service", () => ({
   PrismaService: class PrismaService {},
+}));
+
+jest.mock("../../src/dispatch/dispatch.service", () => ({
+  DispatchService: class DispatchService {},
 }));
 
 const now = new Date("2026-11-04T12:00:00.000Z");
@@ -204,13 +211,25 @@ function createService() {
     }),
   };
   const routing = { route: jest.fn() };
+  const cities = {
+    require: jest.fn().mockResolvedValue({
+      id: "city-1",
+      slug: "cairo",
+      name: "Cairo",
+    }),
+  };
+  const dispatch = {
+    dispatchRide: jest.fn().mockResolvedValue(undefined),
+  };
   const service = new RidesService(
     prisma as never,
     config as never,
     routing as never,
+    cities as never,
+    dispatch as never,
   );
 
-  return { prisma, tx, service, routing };
+  return { prisma, tx, service, routing, cities, dispatch };
 }
 
 type DriverActions = {
@@ -315,7 +334,25 @@ async function expectDomainError(
   });
 }
 
+const createRideInput = {
+  pickup: {
+    latitude: 30,
+    longitude: 31,
+    address: "Pickup",
+  },
+  dropoff: {
+    latitude: 30.05,
+    longitude: 31.05,
+    address: "Dropoff",
+  },
+  paymentMethod: "CASH" as const,
+};
+
 describe("RidesService createRide", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it("persists the routed geometry and returns it with the ride", async () => {
     const { tx, service, routing } = createService();
     routing.route.mockResolvedValue({
@@ -333,19 +370,7 @@ describe("RidesService createRide", () => {
       }),
     );
 
-    const result = await service.createRide("rider-1", {
-      pickup: {
-        latitude: 30,
-        longitude: 31,
-        address: "Pickup",
-      },
-      dropoff: {
-        latitude: 30.05,
-        longitude: 31.05,
-        address: "Dropoff",
-      },
-      paymentMethod: "CASH",
-    });
+    const result = await service.createRide("rider-1", createRideInput);
 
     expect(tx.ride.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -355,6 +380,107 @@ describe("RidesService createRide", () => {
       }),
     );
     expect(result.route).toEqual(routeGeometry);
+  });
+
+  it("resolves the pickup city and persists it on the ride", async () => {
+    const { tx, service, cities } = createService();
+    cities.require.mockResolvedValue({
+      id: "city-1",
+      slug: "cairo",
+      name: "Cairo",
+    });
+    tx.ride.findFirst.mockResolvedValue(null);
+    tx.ride.create.mockResolvedValue(
+      rideRow({ status: "REQUESTED", driverId: null, driver: null }),
+    );
+
+    const result = await service.createRide("rider-1", createRideInput);
+
+    expect(cities.require).toHaveBeenCalledWith(30, 31);
+    expect(tx.ride.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ cityId: "city-1" }),
+      }),
+    );
+    expect(result).toMatchObject({ id: "ride-1", status: "REQUESTED" });
+  });
+
+  it("rejects a pickup outside the service areas before creating a ride", async () => {
+    const { prisma, tx, service, cities, dispatch } = createService();
+    cities.require.mockRejectedValue(
+      new DomainException(
+        422,
+        "CITY_NOT_SUPPORTED",
+        "This location is outside our service areas",
+      ),
+    );
+
+    await expect(
+      service.createRide("rider-1", createRideInput),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({
+        code: "CITY_NOT_SUPPORTED",
+        statusCode: 422,
+      }),
+    });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(tx.ride.create).not.toHaveBeenCalled();
+    expect(dispatch.dispatchRide).not.toHaveBeenCalled();
+  });
+
+  it("starts dispatch after the create transaction commits", async () => {
+    const { prisma, tx, service, dispatch } = createService();
+    const order: string[] = [];
+    prisma.$transaction.mockImplementation(async (callback) => {
+      const result = await callback(tx);
+      order.push("commit");
+      return result;
+    });
+    dispatch.dispatchRide.mockImplementation(async () => {
+      order.push("dispatch");
+    });
+    tx.ride.findFirst.mockResolvedValue(null);
+    tx.ride.create.mockResolvedValue(
+      rideRow({
+        id: "ride-9",
+        status: "REQUESTED",
+        driverId: null,
+        driver: null,
+      }),
+    );
+
+    const result = await service.createRide("rider-1", createRideInput);
+
+    expect(dispatch.dispatchRide).toHaveBeenCalledWith("ride-9");
+    expect(order).toEqual(["commit", "dispatch"]);
+    expect(result.id).toBe("ride-9");
+  });
+
+  it("logs a dispatch failure without failing the ride response", async () => {
+    const errorSpy = jest
+      .spyOn(Logger.prototype, "error")
+      .mockImplementation(() => undefined);
+    const { tx, service, dispatch } = createService();
+    const failure = new Error("redis unavailable");
+    dispatch.dispatchRide.mockRejectedValue(failure);
+    tx.ride.findFirst.mockResolvedValue(null);
+    tx.ride.create.mockResolvedValue(
+      rideRow({
+        id: "ride-7",
+        status: "REQUESTED",
+        driverId: null,
+        driver: null,
+      }),
+    );
+
+    const result = await service.createRide("rider-1", createRideInput);
+    await Promise.resolve();
+
+    expect(result.id).toBe("ride-7");
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Initial dispatch failed for ride ride-7",
+      failure,
+    );
   });
 });
 
