@@ -2,6 +2,7 @@
 
 import { useState, type ReactNode } from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { RealtimeProvider } from "@/components/app/realtime-provider"
 import { useSessionBootstrap } from "@/hooks/use-auth"
 
 function SessionBootstrap() {
@@ -27,8 +28,10 @@ export function Providers({ children }: { children: ReactNode }) {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <SessionBootstrap />
-      {children}
+      <RealtimeProvider>
+        <SessionBootstrap />
+        {children}
+      </RealtimeProvider>
     </QueryClientProvider>
   )
 }

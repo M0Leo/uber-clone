@@ -12,6 +12,7 @@ import { RideMap } from "@/components/app/ride-map"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { useMapPlacePicker } from "@/hooks/use-map-place-picker"
+import { useRideRealtimeSync } from "@/hooks/use-realtime"
 import {
   useActiveRide,
   useNearbyDrivers,
@@ -25,6 +26,7 @@ import { useAuthStore } from "@/stores/auth-store"
 export default function HomePage() {
   const user = useAuthStore((state) => state.user)
   const router = useRouter()
+  useRideRealtimeSync()
   const [pickup, setPickup] = useState<Place | null>(null)
   const [dropoff, setDropoff] = useState<Place | null>(null)
   const activeRideQuery = useActiveRide()
