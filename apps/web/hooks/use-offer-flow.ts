@@ -156,7 +156,10 @@ export function useOfferFlow({
         isAcceptingRef.current = false
         setIsAccepting(false)
         applyOffer(null)
-        queryClient.setQueryData(rideKeys.active(userId), { ride })
+        queryClient.setQueryData(rideKeys.active(userId), {
+          ride,
+          dispatchState: null,
+        })
         void queryClient.invalidateQueries({ queryKey: driverKeys.all })
         void queryClient.invalidateQueries({ queryKey: rideKeys.all })
         onAcceptedRef.current(ride)

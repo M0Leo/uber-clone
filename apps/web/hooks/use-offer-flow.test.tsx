@@ -216,7 +216,10 @@ describe("useOfferFlow", () => {
     await waitFor(() => expect(result.current.offer).toBeNull())
 
     expect(result.current.isAccepting).toBe(false)
-    expect(client.getQueryData(rideKeys.active("driver-1"))).toEqual({ ride })
+    expect(client.getQueryData(rideKeys.active("driver-1"))).toEqual({
+      ride,
+      dispatchState: null,
+    })
     expect(invalidateSpy).toHaveBeenCalledWith(
       expect.objectContaining({ queryKey: driverKeys.all })
     )

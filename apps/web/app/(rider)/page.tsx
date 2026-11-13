@@ -138,7 +138,11 @@ export default function HomePage() {
               </Card>
             ) : activeRide ? (
               <div className="space-y-3">
-                <ActiveRideCard key={activeRide.id} ride={activeRide} />
+                <ActiveRideCard
+                  key={activeRide.id}
+                  ride={activeRide}
+                  dispatchState={activeRideQuery.data?.dispatchState ?? null}
+                />
 
                 {showDriverLocation && (
                   <DriverLocationStatus

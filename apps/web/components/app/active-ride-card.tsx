@@ -9,6 +9,7 @@ import {
   Minus,
   Navigation,
   Plus,
+  RotateCcw,
   Star,
   X,
 } from "lucide-react"
@@ -16,8 +17,12 @@ import {
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
-import { useCancelRide, useUpdateRideFare } from "@/hooks/use-rides"
-import type { Ride } from "@/lib/ride-types"
+import {
+  useCancelRide,
+  useRetryDispatch,
+  useUpdateRideFare,
+} from "@/hooks/use-rides"
+import type { DispatchState, Ride } from "@/lib/ride-types"
 
 const SEARCH_PROMPT_SECONDS = 60
 const MAX_FARE_EGP = 1_000_000
@@ -125,19 +130,37 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
-export function ActiveRideCard({ ride }: { ride: Ride }) {
+export function ActiveRideCard({
+  ride,
+  dispatchState,
+}: {
+  ride: Ride
+  dispatchState: DispatchState | null
+}) {
   const status = STATUS_COPY[ride.status]
   const vehicle = ride.driver?.vehicle
   const isSearching = ride.status === "REQUESTED"
   const canCancel = ride.status === "REQUESTED" || ride.status === "ACCEPTED"
+  const retryDispatch = useRetryDispatch()
+  const noDrivers = ride.status === "REQUESTED" && dispatchState === "NO_DRIVERS"
   const elapsedSeconds = useSearchElapsedSeconds(ride.requestedAt, isSearching)
   const [hasContinued, setHasContinued] = useState(() =>
     hasRememberedContinue(ride.id)
   )
   const showSearchPrompt =
-    isSearching && elapsedSeconds >= SEARCH_PROMPT_SECONDS && !hasContinued
+    isSearching &&
+    !noDrivers &&
+    elapsedSeconds >= SEARCH_PROMPT_SECONDS &&
+    !hasContinued
   const cancelRide = useCancelRide()
   const updateFare = useUpdateRideFare()
+  const retryError =
+    retryDispatch.error !== null
+      ? errorMessage(
+          retryDispatch.error,
+          "Couldn't retry the search. Please try again."
+        )
+      : null
   const currentFare = Math.max(
     1,
     Math.min(MAX_FARE_EGP, Math.round(Number(ride.estimatedFare)))
@@ -229,7 +252,46 @@ export function ActiveRideCard({ ride }: { ride: Ride }) {
         </p>
       </div>
 
-      {isSearching && !ride.driver && (
+      {isSearching && !ride.driver && noDrivers && (
+        <div className="mt-4 rounded-xl border border-destructive/30 bg-destructive/5 p-3">
+          <div role="alert">
+            <h3 className="text-sm font-semibold text-foreground">
+              No drivers available
+            </h3>
+            <p className="mt-1 text-sm text-muted-foreground">
+              We couldn&apos;t find a driver in your area right now. Try again
+              or cancel this request.
+            </p>
+          </div>
+
+          <Button
+            type="button"
+            onClick={() => retryDispatch.mutate(ride.id)}
+            disabled={retryDispatch.isPending}
+            className="mt-3 h-10 w-full rounded-xl bg-signal text-sm font-semibold text-signal-foreground shadow-[0_1px_0_rgba(0,0,0,0.08)] hover:bg-signal/90 focus-visible:ring-signal/40"
+          >
+            {retryDispatch.isPending ? (
+              <>
+                <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                Retrying…
+              </>
+            ) : (
+              <>
+                <RotateCcw aria-hidden="true" className="size-4" />
+                Retry search
+              </>
+            )}
+          </Button>
+
+          {retryError && (
+            <p role="alert" className="mt-2 text-xs text-destructive">
+              {retryError}
+            </p>
+          )}
+        </div>
+      )}
+
+      {isSearching && !ride.driver && !noDrivers && (
         <div className="mt-4 rounded-xl bg-muted/50 p-3 text-sm text-muted-foreground">
           <div className="flex items-center gap-2.5">
             <span className="relative flex size-2.5 shrink-0">

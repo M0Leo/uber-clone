@@ -151,6 +151,7 @@ export function useArriveRide() {
     onSuccess: (ride) => {
       queryClient.setQueryData<ActiveRideResponse>(rideKeys.active(userId), {
         ride,
+        dispatchState: ride?.status === "REQUESTED" ? "SEARCHING" : null,
       })
       void queryClient.invalidateQueries({ queryKey: rideKeys.all })
     },
@@ -173,6 +174,7 @@ export function useStartRide() {
     onSuccess: (ride) => {
       queryClient.setQueryData<ActiveRideResponse>(rideKeys.active(userId), {
         ride,
+        dispatchState: ride?.status === "REQUESTED" ? "SEARCHING" : null,
       })
       void queryClient.invalidateQueries({ queryKey: rideKeys.all })
     },
@@ -201,6 +203,7 @@ export function useCompleteRide() {
     onSuccess: () => {
       queryClient.setQueryData<ActiveRideResponse>(rideKeys.active(userId), {
         ride: null,
+        dispatchState: null,
       })
       void queryClient.invalidateQueries({ queryKey: rideKeys.all })
       void queryClient.invalidateQueries({ queryKey: driverKeys.all })
@@ -249,6 +252,7 @@ export function useUpdateRideFare() {
     onSuccess: (ride) => {
       queryClient.setQueryData<ActiveRideResponse>(rideKeys.active(userId), {
         ride,
+        dispatchState: ride?.status === "REQUESTED" ? "SEARCHING" : null,
       })
       void queryClient.invalidateQueries({ queryKey: rideKeys.all })
     },
@@ -271,6 +275,7 @@ export function useCancelRide() {
     onSuccess: () => {
       queryClient.setQueryData<ActiveRideResponse>(rideKeys.active(userId), {
         ride: null,
+        dispatchState: null,
       })
       void queryClient.invalidateQueries({ queryKey: rideKeys.all })
     },
@@ -293,7 +298,28 @@ export function useCreateRide() {
     onSuccess: (ride) => {
       queryClient.setQueryData<ActiveRideResponse>(rideKeys.active(userId), {
         ride,
+        dispatchState: ride?.status === "REQUESTED" ? "SEARCHING" : null,
       })
+      void queryClient.invalidateQueries({ queryKey: rideKeys.all })
+    },
+  })
+}
+
+export function useRetryDispatch() {
+  const token = useAuthStore((state) => state.accessToken)
+  const userId = useAuthStore((state) => state.user?.id)
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (rideId: string) => {
+      if (!token) {
+        throw new Error("Not authenticated")
+      }
+
+      return ridesApi.retryDispatch(rideId, token)
+    },
+    onSuccess: (response) => {
+      queryClient.setQueryData<ActiveRideResponse>(rideKeys.active(userId), response)
       void queryClient.invalidateQueries({ queryKey: rideKeys.all })
     },
   })
