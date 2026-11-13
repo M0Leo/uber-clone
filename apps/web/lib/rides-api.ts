@@ -11,7 +11,6 @@ import type {
   Ride,
   RideCompletionResponse,
   RideHistoryQuery,
-  RideOfferWindow,
   UpdateRideFareInput,
 } from "./ride-types"
 function rideHistoryQuery(query: RideHistoryQuery): string {
@@ -70,13 +69,6 @@ export const ridesApi = {
 
   active(token: string) {
     return apiRequest<ActiveRideResponse>("/rides/active", { token })
-  },
-
-  openOffer(rideId: string, token: string) {
-    return apiRequest<RideOfferWindow>(`/rides/${rideId}/offer`, {
-      method: "POST",
-      token,
-    })
   },
 
   retryDispatch(rideId: string, token: string) {

@@ -1,21 +1,9 @@
 import { act, fireEvent, render, screen } from "@testing-library/react"
+import type { RideOfferPayload } from "@repo/shared"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { RideRequestSummary } from "@/lib/driver-types"
-import type { RideOfferWindow } from "@/lib/ride-types"
 import { OfferSheet } from "./offer-sheet"
 
-type Offer = RideOfferWindow &
-  Partial<
-    Pick<
-      RideRequestSummary,
-      | "pickup"
-      | "dropoff"
-      | "estimatedDistance"
-      | "estimatedDuration"
-      | "estimatedFare"
-      | "distanceToPickupKm"
-    >
-  >
+type Offer = RideOfferPayload
 
 function makeOffer(
   overrides: Partial<Offer> = {},
@@ -38,8 +26,8 @@ function makeOffer(
     },
     estimatedDistance: "8.4",
     estimatedDuration: 22,
-    estimatedFare: "45.00",
     distanceToPickupKm: 2.4,
+    requestedAt: "2026-11-05T10:00:00.000Z",
     ...overrides,
   }
 }

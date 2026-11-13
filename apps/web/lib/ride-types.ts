@@ -125,13 +125,6 @@ export interface ActiveRideResponse {
   ride: Ride | null
 }
 
-export interface RideOfferWindow {
-  rideId: string
-  fare: string
-  shownAt: string
-  expiresAt: string
-}
-
 export interface CompleteRideInput {
   actualDistance: string
   actualDuration: number

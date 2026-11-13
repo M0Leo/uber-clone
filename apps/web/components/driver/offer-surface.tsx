@@ -2,23 +2,17 @@
 
 import { useState } from "react"
 import { useRouter } from "next/navigation"
-import { useQueryClient } from "@tanstack/react-query"
-import { AlertTriangle, Loader2, RotateCcw } from "lucide-react"
+import { AlertTriangle, RotateCcw } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { useDriverLocation } from "@/components/driver/driver-location-context"
-import type { RideRequestSummary } from "@/lib/driver-types"
 import { useOfferFlow } from "@/hooks/use-offer-flow"
-import { driverKeys, useDriverProfile } from "@/hooks/use-driver-profile"
-import { useNearbyRideRequests } from "@/hooks/use-driver-requests"
+import { useDriverProfile } from "@/hooks/use-driver-profile"
 import { useActiveRide } from "@/hooks/use-rides"
 import { OfferSheet } from "./offer-sheet"
 
-const EMPTY_REQUESTS: RideRequestSummary[] = []
-
 export function OfferSurface() {
   const router = useRouter()
-  const queryClient = useQueryClient()
   const profileQuery = useDriverProfile()
   const activeRideQuery = useActiveRide()
   const location = useDriverLocation()
@@ -38,36 +32,11 @@ export function OfferSurface() {
     Boolean(profile?.isAvailable) &&
     !activeRide &&
     Boolean(coordinates)
-  const requestsQuery = useNearbyRideRequests(
-    coordinates,
-    isAvailable && !offerOpen
-  )
-  const requests = requestsQuery.data?.data ?? EMPTY_REQUESTS
   const flow = useOfferFlow({
-    enabled: isAvailable && !offerOpen,
-    requests,
+    enabled: isAvailable,
     onAccepted: () => router.push("/driver/ride"),
     onOpenChange: setOfferOpen,
   })
-  const matchingRequest = flow.offer
-    ? requests.find((request) => request.rideId === flow.offer?.rideId)
-    : null
-  const offer = flow.offer
-    ? {
-        ...flow.offer,
-        pickup: matchingRequest?.pickup,
-        dropoff: matchingRequest?.dropoff,
-        estimatedDistance: matchingRequest?.estimatedDistance,
-        estimatedDuration: matchingRequest?.estimatedDuration,
-        estimatedFare: matchingRequest?.estimatedFare,
-        distanceToPickupKm: matchingRequest?.distanceToPickupKm,
-      }
-    : null
-
-  function handleRetry() {
-    flow.retry()
-    void queryClient.invalidateQueries({ queryKey: driverKeys.all })
-  }
 
   return (
     <>
@@ -88,32 +57,19 @@ export function OfferSurface() {
               type="button"
               variant="outline"
               size="sm"
-              onClick={handleRetry}
-              disabled={flow.isOpening}
+              onClick={flow.refreshOffer}
               className="mt-3 rounded-lg"
             >
-              {flow.isOpening ? (
-                <>
-                  <Loader2
-                    aria-hidden="true"
-                    className="size-3.5 animate-spin"
-                  />
-                  Retrying…
-                </>
-              ) : (
-                <>
-                  <RotateCcw aria-hidden="true" className="size-3.5" />
-                  Retry
-                </>
-              )}
+              <RotateCcw aria-hidden="true" className="size-3.5" />
+              Retry
             </Button>
           </div>
         </div>
       )}
 
-      {offer && (
+      {flow.offer && (
         <OfferSheet
-          offer={offer}
+          offer={flow.offer}
           isAccepting={flow.isAccepting}
           error={flow.error}
           onAccept={flow.accept}

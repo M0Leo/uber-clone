@@ -1,40 +1,60 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { REALTIME_EVENTS, type RideOfferPayload } from "@repo/shared"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ApiError } from "@/lib/api-client"
-import type { RideRequestSummary } from "@/lib/driver-types"
-import type { Ride, RideOfferWindow } from "@/lib/ride-types"
+import { driversApi } from "@/lib/drivers-api"
+import type { Ride } from "@/lib/ride-types"
 import { ridesApi } from "@/lib/rides-api"
 import { useAuthStore } from "@/stores/auth-store"
 import { driverKeys } from "./use-driver-profile"
 import { rideKeys } from "./use-rides"
 import { useOfferFlow } from "./use-offer-flow"
 
+const realtimeHandlers = new Map<string, (payload: unknown) => void>()
+
+vi.mock("./use-realtime", () => ({
+  useRealtimeEvent: (event: string, handler: (payload: unknown) => void) => {
+    realtimeHandlers.set(event, handler)
+  },
+}))
+
 vi.mock("@/lib/rides-api", () => ({
   ridesApi: {
-    openOffer: vi.fn(),
     declineOffer: vi.fn(),
     accept: vi.fn(),
   },
 }))
 
-const openOfferMock = vi.mocked(ridesApi.openOffer)
+vi.mock("@/lib/drivers-api", () => ({
+  driversApi: {
+    currentOffer: vi.fn(),
+  },
+}))
+
 const declineOfferMock = vi.mocked(ridesApi.declineOffer)
 const acceptMock = vi.mocked(ridesApi.accept)
+const currentOfferMock = vi.mocked(driversApi.currentOffer)
 
 interface FlowProps {
   enabled: boolean
-  requests: RideRequestSummary[]
   onAccepted: (ride: Ride) => void
   onOpenChange?: (open: boolean) => void
 }
 
-function request(
-  overrides: Partial<RideRequestSummary> = {}
-): RideRequestSummary {
+function emitRealtime(event: string, payload: unknown): void {
+  act(() => {
+    realtimeHandlers.get(event)?.(payload)
+  })
+}
+
+function offerPayload(
+  overrides: Partial<RideOfferPayload> = {}
+): RideOfferPayload {
   return {
     rideId: "ride-1",
+    fare: "45.00",
     pickup: {
       latitude: 30.0444,
       longitude: 31.2357,
@@ -47,20 +67,9 @@ function request(
     },
     estimatedDistance: "8.4",
     estimatedDuration: 22,
-    estimatedFare: "45.00",
     distanceToPickupKm: 2.4,
     requestedAt: "2026-11-05T10:00:00.000Z",
-    ...overrides,
-  }
-}
-
-function offerWindow(
-  overrides: Partial<RideOfferWindow> = {}
-): RideOfferWindow {
-  return {
-    rideId: "ride-1",
-    fare: "45.00",
-    shownAt: "2026-11-05T10:00:00.000Z",
+    shownAt: "2026-11-05T10:00:01.000Z",
     expiresAt: "2026-11-05T10:00:15.000Z",
     ...overrides,
   }
@@ -74,12 +83,17 @@ function acceptedRide(): Ride {
   } as Ride
 }
 
+const clients: QueryClient[] = []
+
 function createClient(): QueryClient {
-  return new QueryClient({
+  const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false, gcTime: Infinity },
     },
   })
+  clients.push(client)
+
+  return client
 }
 
 function wrapper(client: QueryClient) {
@@ -94,7 +108,6 @@ function setup(
 ) {
   const initialProps: FlowProps = {
     enabled: true,
-    requests: [request()],
     onAccepted: vi.fn(),
     onOpenChange: vi.fn(),
     ...overrides,
@@ -108,11 +121,13 @@ function setup(
 }
 
 beforeEach(() => {
-  openOfferMock.mockReset()
+  realtimeHandlers.clear()
+
   declineOfferMock.mockReset()
   acceptMock.mockReset()
+  currentOfferMock.mockReset()
 
-  openOfferMock.mockResolvedValue(offerWindow())
+  currentOfferMock.mockResolvedValue({ offer: null })
   declineOfferMock.mockResolvedValue(undefined)
   acceptMock.mockResolvedValue(acceptedRide())
 
@@ -132,48 +147,49 @@ beforeEach(() => {
   })
 })
 
+afterEach(() => {
+  for (const client of clients.splice(0)) {
+    client.clear()
+  }
+})
+
 describe("useOfferFlow", () => {
-  it("does not open an offer while disabled", async () => {
+  it("does not show a polled offer while disabled", async () => {
+    currentOfferMock.mockResolvedValue({ offer: offerPayload() })
     const { result } = setup({ enabled: false })
+
+    emitRealtime(REALTIME_EVENTS.rideOffer, offerPayload())
 
     await act(async () => {
       await Promise.resolve()
     })
 
-    expect(openOfferMock).not.toHaveBeenCalled()
+    expect(currentOfferMock).not.toHaveBeenCalled()
     expect(result.current.offer).toBeNull()
-    expect(result.current.isOpening).toBe(false)
   })
 
-  it("opens the first request and exposes its server window", async () => {
+  it("shows a pushed socket offer and opens once", async () => {
     const onOpenChange = vi.fn()
     const { result } = setup({ onOpenChange })
 
-    await waitFor(() => expect(result.current.offer).toEqual(offerWindow()))
+    expect(onOpenChange).not.toHaveBeenCalled()
 
-    expect(openOfferMock).toHaveBeenCalledTimes(1)
-    expect(openOfferMock).toHaveBeenCalledWith("ride-1", "token")
+    emitRealtime(REALTIME_EVENTS.rideOffer, offerPayload())
+
+    await waitFor(() => expect(result.current.offer).toEqual(offerPayload()))
+    expect(onOpenChange).toHaveBeenCalledTimes(1)
     expect(onOpenChange).toHaveBeenCalledWith(true)
   })
 
-  it("retries the remembered ride after an open failure", async () => {
-    openOfferMock
-      .mockRejectedValueOnce(new Error("Offer could not open"))
-      .mockResolvedValueOnce(offerWindow())
+  it("shows a polled offer when no socket event arrives", async () => {
+    currentOfferMock.mockResolvedValue({ offer: offerPayload() })
+    const onOpenChange = vi.fn()
+    const { result } = setup({ onOpenChange })
 
-    const { result } = setup()
+    await waitFor(() => expect(result.current.offer).toEqual(offerPayload()))
 
-    await waitFor(() =>
-      expect(result.current.error).toBe("Offer could not open")
-    )
-    expect(result.current.offer).toBeNull()
-    expect(result.current.isOpening).toBe(false)
-
-    act(() => result.current.retry())
-
-    await waitFor(() => expect(openOfferMock).toHaveBeenCalledTimes(2))
-    expect(openOfferMock).toHaveBeenLastCalledWith("ride-1", "token")
-    await waitFor(() => expect(result.current.offer).toEqual(offerWindow()))
+    expect(currentOfferMock).toHaveBeenCalledWith("token")
+    expect(onOpenChange).toHaveBeenCalledWith(true)
   })
 
   it("accepts with the displayed fare and refreshes ride state", async () => {
@@ -182,7 +198,9 @@ describe("useOfferFlow", () => {
     const onOpenChange = vi.fn()
     const { result, client } = setup({ onAccepted, onOpenChange })
 
-    await waitFor(() => expect(result.current.offer).toEqual(offerWindow()))
+    emitRealtime(REALTIME_EVENTS.rideOffer, offerPayload())
+    await waitFor(() => expect(result.current.offer).toEqual(offerPayload()))
+
     const invalidateSpy = vi.spyOn(client, "invalidateQueries")
 
     act(() => result.current.accept())
@@ -208,11 +226,12 @@ describe("useOfferFlow", () => {
     expect(onOpenChange).toHaveBeenLastCalledWith(false)
   })
 
-  it("rejects the offer and closes it", async () => {
+  it("rejects the offer and declines with REJECTED", async () => {
     const onOpenChange = vi.fn()
     const { result } = setup({ onOpenChange })
 
-    await waitFor(() => expect(result.current.offer).toEqual(offerWindow()))
+    emitRealtime(REALTIME_EVENTS.rideOffer, offerPayload())
+    await waitFor(() => expect(result.current.offer).toEqual(offerPayload()))
 
     act(() => result.current.reject())
 
@@ -227,45 +246,12 @@ describe("useOfferFlow", () => {
     expect(onOpenChange).toHaveBeenLastCalledWith(false)
   })
 
-  it("suppresses a rejected fare but opens a changed fare", async () => {
-    const { result, rerender, initialProps } = setup()
+  it("expires the offer and declines with EXPIRED", async () => {
+    const onOpenChange = vi.fn()
+    const { result } = setup({ onOpenChange })
 
-    await waitFor(() => expect(result.current.offer).toEqual(offerWindow()))
-    act(() => result.current.reject())
-    await waitFor(() =>
-      expect(declineOfferMock).toHaveBeenCalledWith(
-        "ride-1",
-        "REJECTED",
-        "token"
-      )
-    )
-    expect(result.current.offer).toBeNull()
-
-    openOfferMock.mockClear()
-    rerender({ ...initialProps, requests: [request()] })
-
-    await act(async () => {
-      await Promise.resolve()
-    })
-    expect(openOfferMock).not.toHaveBeenCalled()
-
-    openOfferMock.mockResolvedValue(offerWindow({ fare: "52.00" }))
-    rerender({
-      ...initialProps,
-      requests: [request({ estimatedFare: "52.00" })],
-    })
-
-    await waitFor(() => expect(openOfferMock).toHaveBeenCalledTimes(1))
-    expect(openOfferMock).toHaveBeenCalledWith("ride-1", "token")
-    await waitFor(() =>
-      expect(result.current.offer).toEqual(offerWindow({ fare: "52.00" }))
-    )
-  })
-
-  it("expires the offer", async () => {
-    const { result } = setup()
-
-    await waitFor(() => expect(result.current.offer).toEqual(offerWindow()))
+    emitRealtime(REALTIME_EVENTS.rideOffer, offerPayload())
+    await waitFor(() => expect(result.current.offer).toEqual(offerPayload()))
 
     act(() => result.current.expire())
 
@@ -277,15 +263,76 @@ describe("useOfferFlow", () => {
       )
     )
     await waitFor(() => expect(result.current.offer).toBeNull())
+    expect(onOpenChange).toHaveBeenLastCalledWith(false)
   })
 
-  it("closes and refreshes requests when the fare changed on accept", async () => {
+  it("closes the offer only for a matching rideId", async () => {
+    const onOpenChange = vi.fn()
+    const { result } = setup({ onOpenChange })
+
+    emitRealtime(REALTIME_EVENTS.rideOffer, offerPayload())
+    await waitFor(() => expect(result.current.offer).toEqual(offerPayload()))
+
+    emitRealtime(REALTIME_EVENTS.offerClosed, {
+      rideId: "ride-2",
+      reason: "FARE_CHANGED",
+    })
+    expect(result.current.offer).toEqual(offerPayload())
+
+    emitRealtime(REALTIME_EVENTS.offerClosed, {
+      rideId: "ride-1",
+      reason: "FARE_CHANGED",
+    })
+    await waitFor(() => expect(result.current.offer).toBeNull())
+    expect(onOpenChange).toHaveBeenLastCalledWith(false)
+  })
+
+  it("replaces the offer when a new fare is pushed", async () => {
+    const onOpenChange = vi.fn()
+    const { result } = setup({ onOpenChange })
+
+    emitRealtime(REALTIME_EVENTS.rideOffer, offerPayload())
+    await waitFor(() => expect(result.current.offer).toEqual(offerPayload()))
+
+    emitRealtime(REALTIME_EVENTS.rideOffer, offerPayload({ fare: "52.00" }))
+
+    await waitFor(() => expect(result.current.offer?.fare).toBe("52.00"))
+    expect(onOpenChange).toHaveBeenCalledTimes(1)
+    expect(onOpenChange).toHaveBeenCalledWith(true)
+  })
+
+  it("recovers from a failed poll after refreshOffer", async () => {
+    currentOfferMock
+      .mockRejectedValueOnce(new Error("Network down"))
+      .mockResolvedValue({ offer: offerPayload() })
+    const { result, client } = setup()
+
+    await waitFor(() =>
+      expect(
+        client.getQueryState(driverKeys.offer("driver-1"))?.status
+      ).toBe("error")
+    )
+    expect(result.current.offer).toBeNull()
+
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries")
+
+    act(() => result.current.refreshOffer())
+
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: driverKeys.offer("driver-1"),
+    })
+    await waitFor(() => expect(result.current.offer).toEqual(offerPayload()))
+  })
+
+  it("shows an error and refreshes queries when the fare changed on accept", async () => {
     acceptMock.mockRejectedValue(
       new ApiError("The fare changed.", 409, {}, "RIDE_OFFER_CHANGED")
     )
     const { result, client } = setup()
 
-    await waitFor(() => expect(result.current.offer).toEqual(offerWindow()))
+    emitRealtime(REALTIME_EVENTS.rideOffer, offerPayload())
+    await waitFor(() => expect(result.current.offer).toEqual(offerPayload()))
+
     const invalidateSpy = vi.spyOn(client, "invalidateQueries")
 
     act(() => result.current.accept())
@@ -294,6 +341,9 @@ describe("useOfferFlow", () => {
     expect(result.current.offer).toBeNull()
     expect(invalidateSpy).toHaveBeenCalledWith(
       expect.objectContaining({ queryKey: driverKeys.all })
+    )
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: rideKeys.all })
     )
   })
 })

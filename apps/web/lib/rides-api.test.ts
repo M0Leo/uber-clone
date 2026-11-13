@@ -25,19 +25,18 @@ describe("ridesApi rider history", () => {
 })
 
 describe("ridesApi driver actions", () => {
-  it("opens and declines a ride offer", async () => {
-    await ridesApi.openOffer("ride-1", "token")
+  it("declines a ride offer", async () => {
     await ridesApi.declineOffer("ride-1", "REJECTED", "token")
 
-    expect(requestMock).toHaveBeenNthCalledWith(1, "/rides/ride-1/offer", {
-      method: "POST",
-      token: "token",
-    })
-    expect(requestMock).toHaveBeenNthCalledWith(2, "/rides/ride-1/decline", {
+    expect(requestMock).toHaveBeenCalledWith("/rides/ride-1/decline", {
       method: "POST",
       body: { reason: "REJECTED" },
       token: "token",
     })
+  })
+
+  it("no longer exposes openOffer", () => {
+    expect("openOffer" in ridesApi).toBe(false)
   })
 
   it("retries dispatch for a ride", async () => {

@@ -2,25 +2,13 @@
 
 import { useEffect, useRef, useState } from "react"
 import { ArrowRight, Loader2, MapPin, Navigation, X } from "lucide-react"
+import type { RideOfferPayload } from "@repo/shared"
 
 import { Button } from "@/components/ui/button"
-import type { RideRequestSummary } from "@/lib/driver-types"
 import { formatWholeEgp } from "@/lib/format"
-import type { RideOfferWindow } from "@/lib/ride-types"
 import { OfferCountdown, secondsUntil } from "./offer-countdown"
 
-type OfferSheetOffer = RideOfferWindow &
-  Partial<
-    Pick<
-      RideRequestSummary,
-      | "pickup"
-      | "dropoff"
-      | "estimatedDistance"
-      | "estimatedDuration"
-      | "estimatedFare"
-      | "distanceToPickupKm"
-    >
-  >
+type OfferSheetOffer = RideOfferPayload
 
 interface OfferSheetProps {
   offer: OfferSheetOffer
