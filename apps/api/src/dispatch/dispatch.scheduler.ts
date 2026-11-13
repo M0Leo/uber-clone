@@ -351,7 +351,7 @@ export class DispatchScheduler implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     if (redisStatus === null) {
       if (driver.rides.length > 0) {
-        await this.presence.setBusy(driver.id, driver.cityId);
+        await this.markDriverBusy(driver);
         return;
       }
 
@@ -364,13 +364,17 @@ export class DispatchScheduler implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    if (driver.status === "OFFLINE") {
-      await this.presence.setOffline(driver.id, driver.cityId);
-      await this.redis.client.del(driverOfferKey(driver.id));
-      return;
-    }
+    if (driver.rides.length > 0) {
+      if (driver.status !== "BUSY") {
+        await this.markDriverBusy(driver);
 
-    if (driver.status === "BUSY") {
+        if (redisStatus === "OFFERED") {
+          await this.redis.client.del(driverOfferKey(driver.id));
+        }
+
+        return;
+      }
+
       if (redisStatus === "OFFERED") {
         await this.presence.setBusy(driver.id, driver.cityId);
         await this.redis.client.del(driverOfferKey(driver.id));
@@ -381,7 +385,46 @@ export class DispatchScheduler implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    if (driver.rides.length > 0) {
+    if (driver.status === "OFFLINE") {
+      await this.presence.setOffline(driver.id, driver.cityId);
+      await this.redis.client.del(driverOfferKey(driver.id));
+      return;
+    }
+
+    if (driver.status === "BUSY") {
+      if (redisStatus === "OFFERED") {
+        const unresolvedOffer = await this.prisma.rideOffer.findFirst({
+          where: { driverId: driver.id, resolution: null },
+          select: { id: true },
+        });
+
+        if (unresolvedOffer) {
+          await this.presence.setBusy(driver.id, driver.cityId);
+          await this.redis.client.del(driverOfferKey(driver.id));
+          return;
+        }
+      }
+
+      if (!driver.cityId) {
+        await this.prisma.driver.update({
+          where: { id: driver.id },
+          data: { status: "OFFLINE", isOnline: false, isAvailable: false },
+        });
+        await this.presence.setOffline(driver.id, null);
+        await this.redis.client.del(driverOfferKey(driver.id));
+        return;
+      }
+
+      await this.prisma.driver.update({
+        where: { id: driver.id },
+        data: { status: "IDLE", isOnline: true, isAvailable: true },
+      });
+      await this.setIdlePresence(driver);
+
+      if (redisStatus === "OFFERED") {
+        await this.redis.client.del(driverOfferKey(driver.id));
+      }
+
       return;
     }
 
@@ -413,6 +456,17 @@ export class DispatchScheduler implements OnModuleInit, OnModuleDestroy {
       await this.redis.client.del(driverOfferKey(driver.id));
       await this.setIdlePresence(driver);
     }
+  }
+
+  private async markDriverBusy(driver: PresenceDriver): Promise<void> {
+    if (driver.status !== "BUSY") {
+      await this.prisma.driver.update({
+        where: { id: driver.id },
+        data: { status: "BUSY", isOnline: true, isAvailable: false },
+      });
+    }
+
+    await this.presence.setBusy(driver.id, driver.cityId);
   }
 
   private async setIdlePresence(driver: PresenceDriver): Promise<void> {

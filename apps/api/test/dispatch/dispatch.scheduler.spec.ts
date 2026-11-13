@@ -768,9 +768,56 @@ describe("DispatchScheduler", () => {
         { [driverId]: null },
       );
 
+      expect(mocks.prisma.driver.update).toHaveBeenCalledWith({
+        where: { id: driverId },
+        data: { status: "BUSY", isOnline: true, isAvailable: false },
+      });
       expect(mocks.presence.setBusy).toHaveBeenCalledWith(driverId, cityId);
       expect(mocks.presence.setOffline).not.toHaveBeenCalled();
-      expect(mocks.prisma.driver.update).not.toHaveBeenCalled();
+    });
+
+    it("promotes an IDLE driver with an active ride to BUSY", async () => {
+      const mocks = createScheduler();
+
+      await sweepPresence(
+        mocks,
+        [driverRow({ status: "IDLE", rides: [{ id: "ride-1" }] })],
+        { [driverId]: "IDLE" },
+      );
+
+      expect(mocks.prisma.driver.update).toHaveBeenCalledWith({
+        where: { id: driverId },
+        data: { status: "BUSY", isOnline: true, isAvailable: false },
+      });
+      expect(mocks.presence.setBusy).toHaveBeenCalledWith(driverId, cityId);
+    });
+
+    it("repairs a BUSY driver with no active ride back to IDLE", async () => {
+      const mocks = createScheduler();
+
+      await sweepPresence(
+        mocks,
+        [driverRow({ status: "BUSY", rides: [] })],
+        { [driverId]: "BUSY" },
+      );
+
+      expect(mocks.prisma.driver.update).toHaveBeenCalledWith({
+        where: { id: driverId },
+        data: { status: "IDLE", isOnline: true, isAvailable: true },
+      });
+      expect(mocks.redis.client.set).toHaveBeenCalledWith(
+        driverStatusKey(driverId),
+        "IDLE",
+        "PX",
+        DRIVER_STATUS_TTL_MS,
+      );
+      expect(mocks.presence.addToGeo).toHaveBeenCalledWith(
+        cityId,
+        driverId,
+        30.0444196,
+        31.2357116,
+      );
+      expect(mocks.presence.setBusy).not.toHaveBeenCalled();
     });
 
     it("clears the offer key when the DB is BUSY but Redis is OFFERED", async () => {

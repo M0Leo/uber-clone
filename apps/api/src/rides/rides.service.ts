@@ -390,7 +390,8 @@ export class RidesService {
         where: {
           id: rideId,
           riderId: userId,
-          status: { in: ["REQUESTED", "ACCEPTED"] },
+          status: existing.status,
+          driverId: existing.driverId,
         },
         data: {
           status: "CANCELLED",
@@ -563,6 +564,18 @@ export class RidesService {
           );
         }
 
+        if (
+          !requestedRide.cityId ||
+          !driver.cityId ||
+          driver.cityId !== requestedRide.cityId
+        ) {
+          throw new DomainException(
+            409,
+            "RIDE_NOT_AVAILABLE",
+            "Driver is no longer in this ride's city",
+          );
+        }
+
         const offer = await tx.rideOffer.findUnique({
           where: { rideId_driverId: { rideId, driverId: driver.id } },
         });
@@ -604,7 +617,11 @@ export class RidesService {
         }
 
         const reservedDriver = await tx.driver.updateMany({
-          where: { id: driver.id, status: "IDLE" },
+          where: {
+            id: driver.id,
+            status: "IDLE",
+            cityId: requestedRide.cityId,
+          },
           data: { status: "BUSY", isOnline: true, isAvailable: false },
         });
 
@@ -658,8 +675,8 @@ export class RidesService {
 
     try {
       await this.presence.acceptOffer(driver.id, rideId);
-      if (driver.cityId) {
-        await this.presence.removeFromGeo(driver.cityId, driver.id);
+      if (ride.cityId) {
+        await this.presence.removeFromGeo(ride.cityId, driver.id);
       }
     } catch (error) {
       // Postgres is authoritative. A Redis outage must not turn a committed

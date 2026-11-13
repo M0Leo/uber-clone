@@ -177,7 +177,9 @@ function offerRow(overrides: Record<string, unknown> = {}) {
 }
 
 function createPrismaMock() {
-  return {
+  const prisma = {
+    $queryRaw: jest.fn().mockResolvedValue([{ id: "driver-1" }]),
+    $transaction: jest.fn(),
     driver: {
       findUnique: jest.fn(),
       create: jest.fn(),
@@ -199,6 +201,13 @@ function createPrismaMock() {
       count: jest.fn(),
     },
   };
+
+  prisma.$transaction.mockImplementation(
+    async (callback: (client: typeof prisma) => Promise<unknown>) =>
+      callback(prisma),
+  );
+
+  return prisma;
 }
 
 function createPresenceMock() {
@@ -447,6 +456,76 @@ describe("DriversService", () => {
   });
 
   describe("updateStatus", () => {
+    it("locks the driver row before checking active rides and updating status", async () => {
+      const { prisma, cities, service } = createService();
+      const vehicle = vehicleRow({ approvalStatus: "APPROVED" });
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({
+          status: "IDLE",
+          isOnline: true,
+          isAvailable: true,
+          cityId: "city-1",
+          currentLatitude: new Prisma.Decimal("30.05000000"),
+          currentLongitude: new Prisma.Decimal("31.05000000"),
+          vehicle,
+        }),
+      );
+      prisma.ride.count.mockResolvedValue(0);
+      cities.resolve.mockResolvedValue(cityRow({ id: "city-1" }));
+      prisma.driver.update.mockResolvedValue(
+        driverRow({ status: "BUSY", isOnline: true, isAvailable: false }),
+      );
+
+      await service.updateStatus("user-1", { isAvailable: false });
+
+      expect(prisma.$transaction).toHaveBeenCalled();
+      expect(prisma.$queryRaw).toHaveBeenCalled();
+      expect(
+        prisma.$queryRaw.mock.invocationCallOrder[0],
+      ).toBeLessThan(prisma.ride.count.mock.invocationCallOrder[0]);
+    });
+
+    it("removes the old city GEO entry when going online in another city", async () => {
+      const { prisma, cities, presence, service } = createService();
+      const vehicle = vehicleRow({ approvalStatus: "APPROVED" });
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({
+          status: "IDLE",
+          isOnline: true,
+          isAvailable: true,
+          cityId: "city-1",
+          currentLatitude: new Prisma.Decimal("30.05000000"),
+          currentLongitude: new Prisma.Decimal("31.05000000"),
+          vehicle,
+        }),
+      );
+      prisma.ride.count.mockResolvedValue(0);
+      cities.resolve.mockResolvedValue(cityRow({ id: "city-2" }));
+      prisma.driver.update.mockResolvedValue(
+        driverRow({
+          status: "IDLE",
+          isOnline: true,
+          isAvailable: true,
+          cityId: "city-2",
+          vehicle,
+        }),
+      );
+
+      await service.updateStatus("user-1", {
+        isOnline: true,
+        latitude: 31.2,
+        longitude: 30.9,
+      });
+
+      expect(presence.removeFromGeo).toHaveBeenCalledWith("city-1", "driver-1");
+      expect(presence.setIdle).toHaveBeenCalledWith(
+        "driver-1",
+        "city-2",
+        31.2,
+        30.9,
+      );
+    });
+
     it("refuses to go online without an approved vehicle", async () => {
       const { prisma, service } = createService();
       prisma.driver.findUnique.mockResolvedValue(
@@ -748,6 +827,37 @@ describe("DriversService", () => {
   });
 
   describe("updateLocation", () => {
+    it("locks the driver row before rechecking active rides", async () => {
+      const { prisma, cities, presence, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({
+          status: "IDLE",
+          isOnline: true,
+          isAvailable: true,
+          cityId: "city-1",
+        }),
+      );
+      cities.resolve.mockResolvedValue(cityRow({ id: "city-1" }));
+      presence.currentStatus.mockResolvedValue("IDLE");
+      prisma.ride.count.mockResolvedValue(0);
+      prisma.driver.update.mockResolvedValue({
+        currentLatitude: new Prisma.Decimal("30.04441960"),
+        currentLongitude: new Prisma.Decimal("31.23571160"),
+        lastLocationUpdate: now,
+      });
+
+      await service.updateLocation("user-1", {
+        latitude: 30.0444196,
+        longitude: 31.2357116,
+      });
+
+      expect(prisma.$transaction).toHaveBeenCalled();
+      expect(prisma.$queryRaw).toHaveBeenCalled();
+      expect(
+        prisma.$queryRaw.mock.invocationCallOrder[0],
+      ).toBeLessThan(prisma.ride.count.mock.invocationCallOrder[0]);
+    });
+
     it("stores the coordinates and returns them with a timestamp", async () => {
       const { prisma, cities, presence, service } = createService();
       prisma.driver.findUnique.mockResolvedValue(

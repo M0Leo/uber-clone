@@ -104,6 +104,7 @@ function rideRow(overrides: Record<string, unknown> = {}) {
     id: "ride-1",
     riderId: "rider-1",
     driverId: "driver-1",
+    cityId: "city-1",
     status: "ACCEPTED",
     paymentMethod: "CASH",
     currency: "EGP",
@@ -710,7 +711,11 @@ describe("RidesService driver actions", () => {
         },
       });
       expect(tx.driver.updateMany).toHaveBeenCalledWith({
-        where: { id: "driver-1", status: "IDLE" },
+        where: {
+          id: "driver-1",
+          status: "IDLE",
+          cityId: "city-1",
+        },
         data: { status: "BUSY", isOnline: true, isAvailable: false },
       });
       expect(tx.ride.updateMany).toHaveBeenCalledWith({
@@ -815,6 +820,46 @@ describe("RidesService driver actions", () => {
       prisma.driver.findUnique.mockResolvedValue(driverRow());
       tx.ride.findUnique.mockResolvedValue(
         rideRow({ status: "REQUESTED", driverId: "driver-2" }),
+      );
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "RIDE_NOT_AVAILABLE",
+      );
+      expect(tx.driver.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("rejects a requested ride in another city", async () => {
+      const { prisma, tx, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(
+        driverRow({ cityId: "city-2" }),
+      );
+      tx.ride.findUnique.mockResolvedValue(
+        rideRow({
+          status: "REQUESTED",
+          driverId: null,
+          acceptedAt: null,
+          cityId: "city-1",
+        }),
+      );
+
+      await expectDomainError(
+        driverActions(service).acceptRide("user-1", "ride-1", 96),
+        "RIDE_NOT_AVAILABLE",
+      );
+      expect(tx.driver.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("rejects an accept for a ride without a resolved city", async () => {
+      const { prisma, tx, service } = createService();
+      prisma.driver.findUnique.mockResolvedValue(driverRow());
+      tx.ride.findUnique.mockResolvedValue(
+        rideRow({
+          status: "REQUESTED",
+          driverId: null,
+          acceptedAt: null,
+          cityId: null,
+        }),
       );
 
       await expectDomainError(
@@ -2077,7 +2122,8 @@ describe("RidesService cancelRide", () => {
       where: {
         id: "ride-1",
         riderId: "rider-1",
-        status: { in: ["REQUESTED", "ACCEPTED"] },
+        status: "REQUESTED",
+        driverId: null,
       },
       data: {
         status: "CANCELLED",
@@ -2108,6 +2154,35 @@ describe("RidesService cancelRide", () => {
     });
   });
 
+  it("does not cancel a ride accepted after the status read", async () => {
+    const { tx, service, presence, realtime } = createService();
+    tx.ride.findFirst.mockResolvedValue({ status: "REQUESTED", driverId: null });
+    tx.ride.updateMany.mockResolvedValue({ count: 0 });
+
+    await expectDomainError(
+      service.cancelRide("rider-1", "ride-1"),
+      "INVALID_RIDE_STATUS",
+    );
+
+    expect(tx.ride.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "ride-1",
+        riderId: "rider-1",
+        status: "REQUESTED",
+        driverId: null,
+      },
+      data: {
+        status: "CANCELLED",
+        cancelledAt: expect.any(Date),
+        cancellationReason: "RIDER_CANCELLED",
+      },
+    });
+    expect(tx.driver.update).not.toHaveBeenCalled();
+    expect(presence.releaseOffer).not.toHaveBeenCalled();
+    expect(presence.setIdle).not.toHaveBeenCalled();
+    expect(realtime.emitRideUpdated).not.toHaveBeenCalled();
+  });
+
   it("returns an online assigned driver to IDLE and GEO", async () => {
     const { tx, service, presence, realtime } = createService();
     tx.ride.findFirst.mockResolvedValue({
@@ -2133,6 +2208,19 @@ describe("RidesService cancelRide", () => {
 
     const result = await service.cancelRide("rider-1", "ride-1");
 
+    expect(tx.ride.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "ride-1",
+        riderId: "rider-1",
+        status: "ACCEPTED",
+        driverId: "driver-1",
+      },
+      data: {
+        status: "CANCELLED",
+        cancelledAt: expect.any(Date),
+        cancellationReason: "RIDER_CANCELLED",
+      },
+    });
     expect(tx.driver.update).toHaveBeenCalledWith({
       where: { id: "driver-1" },
       data: { status: "IDLE", isOnline: true, isAvailable: true },
