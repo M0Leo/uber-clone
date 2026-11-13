@@ -28,6 +28,7 @@ function driverProfile(
     id: "driver-1",
     userId: "user-1",
     licenseNumber: "LIC-123",
+    status: "OFFLINE",
     isOnline: false,
     isAvailable: false,
     rating: "4.80",
@@ -52,7 +53,7 @@ describe("deriveDriverAvailability", () => {
   it("reports an active ride before any availability problem", () => {
     expect(
       deriveDriverAvailability({
-        profile: driverProfile({ vehicle: null, isOnline: true }),
+        profile: driverProfile({ vehicle: null, isOnline: true, status: "BUSY" }),
         hasActiveRide: true,
         coordinates: null,
         locationStatus: "denied",
@@ -129,6 +130,7 @@ describe("deriveDriverAvailability", () => {
           vehicle: approvedVehicle(),
           isOnline: true,
           isAvailable: true,
+          status: "IDLE",
         }),
         hasActiveRide: false,
         coordinates: { latitude: 30, longitude: 31 },

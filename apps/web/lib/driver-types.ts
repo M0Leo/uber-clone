@@ -20,10 +20,13 @@ export interface DriverLocation {
   updatedAt: string
 }
 
+export type DriverStatus = "OFFLINE" | "IDLE" | "BUSY"
+
 export interface DriverProfile {
   id: string
   userId: string
   licenseNumber: string
+  status: DriverStatus
   isOnline: boolean
   isAvailable: boolean
   rating: string

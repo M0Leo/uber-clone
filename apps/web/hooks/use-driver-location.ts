@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react"
 import type { MapCoordinates } from "@/lib/map-types"
+import { driversApi } from "@/lib/drivers-api"
+import { useAuthStore } from "@/stores/auth-store"
 import { useUpdateDriverLocation } from "./use-driver-profile"
 import { useGeolocation } from "./use-geolocation"
 
@@ -21,6 +23,42 @@ const SHARE_INTERVAL_MS: Record<Exclude<DriverLocationMode, "off">, number> = {
   active: 10_000,
 }
 
+function useDriverHeartbeat(enabled: boolean) {
+  const token = useAuthStore((state) => state.accessToken)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!enabled || !token) return
+
+    let cancelled = false
+    const send = () => {
+      void driversApi
+        .heartbeat(token)
+        .then(() => {
+          if (!cancelled) setError(null)
+        })
+        .catch((heartbeatError) => {
+          if (!cancelled) {
+            setError(
+              heartbeatError instanceof Error
+                ? heartbeatError.message
+                : "Unable to refresh your availability.",
+            )
+          }
+        })
+    }
+
+    send()
+    const timer = window.setInterval(send, 10_000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [enabled, token])
+
+  return error
+}
+
 export function useDriverLocationPublisher({
   mode,
   locate,
@@ -31,6 +69,7 @@ export function useDriverLocationPublisher({
   const intervalMs = mode === "off" ? 0 : SHARE_INTERVAL_MS[mode]
   const geolocation = useGeolocation({ enabled: locate, intervalMs })
   const { mutate: shareLocation } = useUpdateDriverLocation()
+  const heartbeatError = useDriverHeartbeat(mode !== "off")
   const lastAttemptAt = useRef(0)
   const [lastSharedAt, setLastSharedAt] = useState<string | null>(null)
   const [shareError, setShareError] = useState<string | null>(null)
@@ -79,7 +118,7 @@ export function useDriverLocationPublisher({
   return {
     coordinates: geolocation.coordinates,
     status: geolocation.status,
-    error: shareError ?? geolocation.error,
+    error: shareError ?? heartbeatError ?? geolocation.error,
     updatedAt: geolocation.updatedAt,
     lastSharedAt,
     refresh: geolocation.refresh,

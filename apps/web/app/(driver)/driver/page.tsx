@@ -54,6 +54,8 @@ export default function DriverHomePage() {
     updateStatus.mutate({
       isOnline: nextOnline,
       isAvailable: nextOnline,
+      latitude: coordinates?.latitude,
+      longitude: coordinates?.longitude,
     })
   }
 

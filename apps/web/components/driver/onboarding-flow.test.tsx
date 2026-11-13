@@ -47,6 +47,7 @@ function driverProfile(): DriverProfile {
     id: "driver-1",
     userId: "user-1",
     licenseNumber: "LIC-123",
+    status: "OFFLINE",
     isOnline: false,
     isAvailable: false,
     rating: "4.80",
