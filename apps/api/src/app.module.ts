@@ -6,6 +6,7 @@ import { AppService } from "./app.service";
 import { AuthModule } from "./auth/auth.module";
 import { JwtAuthGuard } from "./auth/guards/jwt-auth.guard";
 import { RolesGuard } from "./auth/guards/roles.guard";
+import { DevModule } from "./dev/dev.module";
 import { DriversModule } from "./drivers/drivers.module";
 import { PrismaModule } from "./prisma/prisma.module";
 import { RidesModule } from "./rides/rides.module";
@@ -25,6 +26,7 @@ import { VehiclesModule } from "./vehicles/vehicles.module";
     PrismaModule,
     UsersModule,
     AuthModule,
+    DevModule,
     DriversModule,
     VehiclesModule,
     RidesModule,
