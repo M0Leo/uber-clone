@@ -6,11 +6,11 @@ info:
     Complete API contract for the Uber Clone NestJS API.
 
     - **Implemented:** authentication, profile management, the driver workspace
-      (D1-D11), vehicle management (V1-V4), rider booking and history (R1-R4),
-      per-driver offers (R14-R15), the driver
+      (D1-D13), vehicle management (V1-V4), PostGIS service areas, Redis GEO
+      sequential dispatch, rider booking and history (R1-R4), the driver
       accept/arrive/start/complete lifecycle with cash settlement, rider
-      live-location polling (R6-R9, R13, R16-R17), and nearby-driver
-      visibility during matching (R18).
+      live-location polling (R6-R9, R13, R15-R19), and the Socket.IO
+      `/realtime` namespace with REST polling fallbacks.
     - **Planned:** ride details, ETA tracking, and ratings (R5, R10-R12),
       card payments (P1-P7), and administration (AD1-AD16).
 
@@ -400,10 +400,12 @@ paths:
         - Drivers
       summary: Go online or offline (D4)
       description: |
-        Toggles the driver's online/available state. Going online requires an
-        `APPROVED` vehicle. Going offline forces availability to false. A driver
-        with an active ride may go offline but remains unavailable until the
-        ride ends.
+        Toggles the driver's online/available state and optionally publishes
+        coordinates. Going online requires an `APPROVED` vehicle, a stored or
+        supplied location inside a PostGIS service area, and stores the
+        containing city. An active ride forces `BUSY`/unavailable. Going
+        offline forces `OFFLINE` and is rejected during an active ride. The
+        response includes the persisted `status`; `OFFERED` is Redis-only.
       operationId: updateDriverStatus
       x-endpoint-id: D4
       x-implementation-status: implemented
@@ -431,6 +433,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -439,7 +443,13 @@ paths:
       tags:
         - Drivers
       summary: Publish the driver's location (D5)
-      description: Stores the driver's current position. The app calls this periodically while online.
+      description: |
+        Stores the driver's current position, updates the containing PostGIS
+        city, and moves an `IDLE` driver between Redis GEO indexes. Called
+        periodically while online; it does not replace the 10-second heartbeat
+        that refreshes the 30-second presence TTL. A coordinate outside every
+        seeded service area sets `cityId = null` and takes the driver offline
+        unless an active ride keeps them `BUSY`.
       operationId: updateDriverLocation
       x-endpoint-id: D5
       x-implementation-status: implemented
@@ -468,6 +478,68 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /drivers/me/heartbeat:
+    post:
+      tags:
+        - Drivers
+      summary: Refresh driver presence (D12)
+      description: |
+        Refreshes the 30-second Redis status TTL without changing an active
+        `OFFERED` or `BUSY` state. The driver app sends this every 10 seconds
+        while online or on an active ride. An `OFFLINE` driver gets
+        `{ "status": "OFFLINE" }` and no presence is created. The Lua
+        heartbeat never overwrites `OFFERED`/`BUSY` with `IDLE`, and refreshes
+        GEO membership only for `IDLE`.
+      operationId: driverHeartbeat
+      x-endpoint-id: D12
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      responses:
+        '200':
+          description: Current presence status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HeartbeatResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /drivers/me/offer:
+    get:
+      tags:
+        - Drivers
+      summary: Get the current ride offer (D13)
+      description: |
+        Returns the caller's unresolved, unexpired offer on a `REQUESTED`,
+        unassigned ride. This is the polling fallback and reconnect recovery
+        path for the `ride:offer` event. `offer` is `null` when there is no
+        active offer; drivers never open offers themselves.
+      operationId: getDriverOffer
+      x-endpoint-id: D13
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      responses:
+        '200':
+          description: Current offer wrapper.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverOfferResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /drivers/me/ride-requests:
     get:
       tags:
@@ -475,7 +547,8 @@ paths:
       summary: List nearby ride requests (D6)
       description: |
         Lists open `REQUESTED` rides near the driver, nearest pickup first.
-        This is the polling fallback for the realtime `ride:offer` event. The
+        This is a browsing/listing fallback, not an offer. Dispatch grants one
+        15-second offer at a time via `ride:offer` (or D13 on reconnect). The
         driver must be online, available, and have an approved vehicle.
       operationId: listDriverRideRequests
       x-endpoint-id: D6
@@ -879,11 +952,13 @@ paths:
         - Rides
       summary: Request a ride (R2)
       description: |
-        Creates a ride request in `REQUESTED` status. A rider may have only one
-        non-terminal ride. The server recalculates distance, duration, and surge
-        using the routing service. An optional whole-EGP `fare` is validated and
-        stored as the ride's `estimatedFare`; without it the server estimate is
-        stored. Stale requests expire lazily.
+        Creates a ride request in `REQUESTED` status. The pickup must lie inside
+        a PostGIS service area; the containing `City.id` is stored for dispatch.
+        A rider may have only one non-terminal ride. The server recalculates
+        distance, duration, and surge using the routing service. An optional
+        whole-EGP `fare` is validated and stored as the ride's `estimatedFare`;
+        without it the server estimate is stored. Stale requests expire lazily.
+        Initial Redis GEO dispatch starts after commit.
       operationId: createRide
       x-endpoint-id: R2
       x-implementation-status: implemented
@@ -892,8 +967,9 @@ paths:
         Idempotency-Key is not enforced yet. The client locks duplicate submits,
         and a second active ride returns `409 RIDE_ALREADY_ACTIVE`. Concurrent
         creates for the same rider are serialized, so the losing request also
-        receives `409`. Expiry is applied when the rider creates a ride or
-        checks the active ride; there is no background worker yet.
+        receives `409`. Ride-request TTL expiry is applied when the rider creates
+        a ride or checks the active ride; the dispatch scheduler handles offer
+        expiry and recovery, not ride expiry.
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -917,6 +993,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
         '500':
           $ref: '#/components/responses/InternalServerError'
     get:
@@ -977,7 +1055,10 @@ paths:
         expires stale `REQUESTED` rides first, using the same lazy rule as R2.
         For a rider, a ride completed within the last 60 seconds is also returned
         so the app can show the completed state and final fare. A driver without
-        a driver profile gets `{ "ride": null }`.
+        a driver profile gets `{ "ride": null, "dispatchState": null }`.
+        `dispatchState` is `SEARCHING` for a `REQUESTED` ride that can still
+        reach candidates, `NO_DRIVERS` when `Ride.dispatchExhaustedAt` is set,
+        and `null` for non-requested rides.
       operationId: getActiveRide
       x-endpoint-id: R3
       x-implementation-status: implemented
@@ -996,6 +1077,42 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /rides/{rideId}/retry-dispatch:
+    post:
+      tags:
+        - Rides
+      summary: Retry dispatch after no drivers (R19)
+      description: |
+        Clears `Ride.dispatchExhaustedAt` for the caller's `REQUESTED` ride,
+        emits `ride:searching`, excludes drivers already offered this ride, and
+        starts dispatch again immediately. This is the Retry action shown when
+        `GET /rides/active` returns `dispatchState: "NO_DRIVERS"`. If no
+        candidates remain, the ride becomes exhausted again and the rider
+        receives `ride:no-drivers`.
+      operationId: retryRideDispatch
+      x-endpoint-id: R19
+      x-implementation-status: implemented
+      x-required-role: RIDER
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      responses:
+        '200':
+          description: Dispatch restarted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActiveRideResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /rides/{rideId}/fare:
     patch:
       tags:
@@ -1003,8 +1120,11 @@ paths:
       summary: Update the offered fare (R13)
       description: |
         Changes the rider's offered fare while the ride is still `REQUESTED`.
-        The amount must be a whole EGP value from 1 to 1,000,000. The fare is
-        locked once a driver accepts, so the driver is not shown a moving offer.
+        The amount must be a whole EGP value from 1 to 1,000,000. Any unresolved
+        offer is resolved `EXPIRED`, released, and `offer:closed` is emitted
+        with `FARE_CHANGED`; `dispatchExhaustedAt` is cleared and the ride is
+        re-dispatched at the new fare. Previously offered drivers remain
+        excluded. The fare is locked once a driver accepts.
       operationId: updateRideFare
       x-endpoint-id: R13
       x-implementation-status: implemented
@@ -1063,42 +1183,6 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
-  /rides/{rideId}/offer:
-    post:
-      tags:
-        - Rides
-      summary: Open a ride offer window (R14)
-      description: |
-        Opens or reuses a 15-second per-driver offer window for an open ride.
-        The request has no body. Reopening at the same fare returns the active
-        window unchanged. Changing the rider fare resets the window with a new
-        deadline. A resolved window at the same fare returns
-        `409 RIDE_OFFER_UNAVAILABLE`; the ride is not shown again unless the
-        fare changes.
-      operationId: openRideOffer
-      x-endpoint-id: R14
-      x-implementation-status: implemented
-      x-required-role: DRIVER
-      parameters:
-        - $ref: '#/components/parameters/RideId'
-      responses:
-        '200':
-          description: Offer window for the driver.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RideOfferWindow'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '500':
-          $ref: '#/components/responses/InternalServerError'
-
   /rides/{rideId}/decline:
     post:
       tags:
@@ -1106,8 +1190,11 @@ paths:
       summary: Decline a ride offer (R15)
       description: |
         Stores a `REJECTED` or `EXPIRED` resolution for the caller's current
-        offer. Works while offline and does not change ride or driver
-        availability. Already-resolved and outdated-fare offers are a no-op.
+        offer. Works while offline. Resolving the offer releases the driver's
+        Redis status/offer atomically, emits `offer:closed`, and lets dispatch
+        offer the ride to the next candidate. Already-resolved offers are a
+        no-op; the ride stays `REQUESTED`, and the same driver is excluded from
+        future offers for that ride.
       operationId: declineRideOffer
       x-endpoint-id: R15
       x-implementation-status: implemented
@@ -1140,11 +1227,13 @@ paths:
         - Rides
       summary: Accept a ride (R6)
       description: |
-        Claims an open ride atomically. The driver must be online, available,
-        and have an approved vehicle, and must not already have an active ride.
-        When an offer row exists, `expectedFare` is required and must match the
-        offer and the current ride fare; the offer must be unresolved and
-        unexpired. A lost race returns `409 RIDE_NOT_AVAILABLE`.
+        Claims an open ride in one Postgres transaction. The driver must be
+        `IDLE` with an approved vehicle and no active ride. An existing offer
+        is required; `expectedFare` is required and must match both the offer
+        fare and the current ride fare, and the offer must be unresolved and
+        unexpired. Conditional updates reserve the driver, ride, and offer;
+        any zero-row update rolls back. A lost race returns
+        `409 RIDE_NOT_AVAILABLE` or `409 RIDE_OFFER_UNAVAILABLE`.
       operationId: acceptRide
       x-endpoint-id: R6
       x-implementation-status: implemented
@@ -1152,7 +1241,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/RideId'
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:
@@ -2442,6 +2531,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    UnprocessableEntity:
+      description: The supplied coordinate is outside every PostGIS service area.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     InternalServerError:
       description: Unexpected server or database failure.
       content:
@@ -2543,6 +2638,24 @@ components:
         - IN_PROGRESS
         - COMPLETED
         - CANCELLED
+
+    DriverStatus:
+      type: string
+      description: Persisted driver status. Redis adds the transient `OFFERED` value.
+      enum:
+        - OFFLINE
+        - IDLE
+        - BUSY
+
+    DispatchState:
+      type: string
+      nullable: true
+      enum:
+        - SEARCHING
+        - NO_DRIVERS
+      description: |
+        `SEARCHING` for a `REQUESTED` ride with candidates, `NO_DRIVERS` when
+        exhaustion is set, `null` for non-requested rides.
 
     PaymentMethod:
       type: string
@@ -2779,11 +2892,17 @@ components:
           items:
             $ref: '#/components/schemas/NearbyDriverLocation'
 
-    RideOfferWindow:
+    RideOfferPayload:
       type: object
       required:
         - rideId
         - fare
+        - pickup
+        - dropoff
+        - estimatedDistance
+        - estimatedDuration
+        - distanceToPickupKm
+        - requestedAt
         - shownAt
         - expiresAt
       properties:
@@ -2793,8 +2912,28 @@ components:
         fare:
           type: string
           pattern: '^\d+\.\d{2}$'
-          description: Fare the driver saw when the window opened.
+          description: Fare the driver saw when the offer was created.
           example: '96.00'
+        pickup:
+          $ref: '#/components/schemas/Place'
+        dropoff:
+          $ref: '#/components/schemas/Place'
+        estimatedDistance:
+          type: string
+          pattern: '^\d+\.\d{2}$'
+          example: '8.40'
+        estimatedDuration:
+          type: integer
+          minimum: 0
+          example: 22
+        distanceToPickupKm:
+          type: number
+          format: double
+          minimum: 0
+          example: 1.2
+        requestedAt:
+          type: string
+          format: date-time
         shownAt:
           type: string
           format: date-time
@@ -2804,12 +2943,38 @@ components:
           format: date-time
           description: Deadline for accepting the offer.
 
+    DriverOfferResponse:
+      type: object
+      required:
+        - offer
+      properties:
+        offer:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/RideOfferPayload'
+
+    HeartbeatResponse:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - OFFLINE
+            - IDLE
+            - OFFERED
+            - BUSY
+          example: IDLE
+
     DriverProfile:
       type: object
       required:
         - id
         - userId
         - licenseNumber
+        - status
         - isOnline
         - isAvailable
         - rating
@@ -2828,6 +2993,8 @@ components:
           type: string
           maxLength: 50
           example: DL-123456
+        status:
+          $ref: '#/components/schemas/DriverStatus'
         isOnline:
           type: boolean
           example: false
@@ -3364,12 +3531,15 @@ components:
       type: object
       required:
         - ride
+        - dispatchState
       properties:
         ride:
           type: object
           nullable: true
           allOf:
             - $ref: '#/components/schemas/Ride'
+        dispatchState:
+          $ref: '#/components/schemas/DispatchState'
 
     RideCompletionResponse:
       type: object
@@ -3887,15 +4057,30 @@ components:
 
     DriverStatusRequest:
       type: object
-      description: At least one field is required.
+      description: |
+        At least one field is required. Supplying coordinates requires both
+        `latitude` and `longitude`. Going online needs a current or supplied
+        location inside a PostGIS service area and an approved vehicle.
       properties:
         isOnline:
           type: boolean
           example: true
         isAvailable:
           type: boolean
-          description: Can only be true while `isOnline` is true.
+          description: Can only be true while online.
           example: true
+        latitude:
+          type: number
+          format: double
+          minimum: -90
+          maximum: 90
+          example: 30.0444196
+        longitude:
+          type: number
+          format: double
+          minimum: -180
+          maximum: 180
+          example: 31.2357116
 
     DriverLocationRequest:
       type: object
@@ -4005,6 +4190,8 @@ components:
 
     AcceptRideRequest:
       type: object
+      required:
+        - expectedFare
       properties:
         expectedFare:
           type: number
@@ -4012,8 +4199,9 @@ components:
           minimum: 0
           exclusiveMinimum: true
           description: |
-            Fare displayed in the offer window. Required when an offer row
-            exists and must match both the offer fare and `Ride.estimatedFare`.
+            Fare displayed in the current offer. Required and must match both
+            `RideOffer.fareAtOffer` and `Ride.estimatedFare`; otherwise accept
+            returns `409 RIDE_OFFER_CHANGED`.
           example: 96
 
     DeclineRideOfferRequest:
