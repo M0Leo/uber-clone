@@ -242,8 +242,8 @@ They are projections of `status`: `isOnline = status !== "OFFLINE"` and
 The driver app sends `POST /drivers/me/heartbeat` every **10 seconds** while
 online or on an active ride. The Redis status key has a **30-second TTL**.
 The heartbeat Lua script refreshes the existing status and never replaces
-`OFFERED` or `BUSY` with `IDLE`; it also re-adds an `IDLE` driver to GEO or
-removes a non-idle driver from GEO.
+`OFFERED` or `BUSY` with `IDLE`. After the script, `DriversService.heartbeat`
+re-adds an `IDLE` driver to GEO or removes a non-idle driver from GEO.
 
 If heartbeats stop, the status key expires. The scheduler's presence sweep
 (every 10 ticks, about every 10 seconds) then:
@@ -2700,7 +2700,7 @@ or lifecycle transition fail.
 | `ride:offer` | `driver:<driverId>` | `RideOfferPayload` | The dispatcher claims this driver for a ride |
 | `offer:closed` | `driver:<driverId>` | `{ rideId, reason }` | The offer is rejected, expired, fare-changed, ride-cancelled, or the driver went offline |
 | `ride:no-drivers` | `rider:<userId>` | `{ rideId }` | No eligible candidate remains; `dispatchState` becomes `NO_DRIVERS` |
-| `ride:searching` | `rider:<userId>` | `{ rideId }` | Initial dispatch or R19 retry starts |
+| `ride:searching` | `rider:<userId>` | `{ rideId }` | R19 retry starts (initial dispatch emits no event) |
 | `ride:updated` | `rider:<userId>` and assigned `driver:<driverId>` | `{ rideId, status }` | Ride status changes (accept/cancel/complete) |
 
 `offer:closed.reason` is one of `REJECTED`, `EXPIRED`, `FARE_CHANGED`,
@@ -2836,7 +2836,7 @@ Loaded from `apps/api/.env` (see [`apps/api/.env.example`](../apps/api/.env.exam
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
 | `DATABASE_URL` | Yes | — | PostgreSQL + PostGIS connection string; the server must have the `postgis` extension enabled |
-| `REDIS_URL` | Yes | — | Redis connection string used by presence, dispatch, locks, and the Socket.IO adapter |
+| `REDIS_URL` | No | `redis://localhost:6379` | Redis connection string used by presence, dispatch, locks, and the Socket.IO adapter |
 | `JWT_SECRET` | Yes | — | Access-token signing secret |
 | `JWT_REFRESH_SECRET` | Yes | — | Refresh-token signing secret (must differ) |
 | `JWT_ACCESS_EXPIRES_IN` | No | `15m` | Access-token lifetime |

@@ -151,7 +151,7 @@ makes rooms work across API instances.
 | `ride:offer` | driver | A 15-second offer payload |
 | `offer:closed` | driver | Rejection, expiry, fare change, cancellation, or offline |
 | `ride:no-drivers` | rider | No candidates remain |
-| `ride:searching` | rider | Initial dispatch or retry started |
+| `ride:searching` | rider | R19 retry started (initial dispatch emits no event) |
 | `ride:updated` | rider + assigned driver | Ride status changed |
 
 REST remains authoritative. `GET /rides/active` exposes `dispatchState`
@@ -205,7 +205,8 @@ curl -s -X POST "$API/dev/drivers/$DRIVER1_ID/presence" -H "$CT" \
 ```
 
 Repeat for driver 2 at a different nearby point, for example
-`30.0460, 31.2380`. Both responses should include the Cairo `cityId`.
+`30.0460, 31.2380`. Each location response should include the Cairo `cityId`;
+the presence response contains only `driverId` and `status`.
 
 Start heartbeats in two terminals (or a loop) because dev presence uses the
 normal 30-second TTL:
