@@ -1,6 +1,5 @@
 "use client"
 
-import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { AlertTriangle, RotateCcw } from "lucide-react"
 
@@ -16,7 +15,6 @@ export function OfferSurface() {
   const profileQuery = useDriverProfile()
   const activeRideQuery = useActiveRide()
   const location = useDriverLocation()
-  const [offerOpen, setOfferOpen] = useState(false)
   const profile = profileQuery.data
   const activeRide = activeRideQuery.data?.ride ?? null
   const coordinates =
@@ -35,7 +33,6 @@ export function OfferSurface() {
   const flow = useOfferFlow({
     enabled: isAvailable,
     onAccepted: () => router.push("/driver/ride"),
-    onOpenChange: setOfferOpen,
   })
 
   return (
