@@ -196,16 +196,20 @@ Save each driver's `Driver.id` from the profile response (`.id`).
 
 ### 2. Put both drivers inside Cairo
 
+The seeded development Cairo polygon covers longitude `30.70..31.90` and
+latitude `30.30..30.70`, so these sample points are deliberately not downtown
+Cairo coordinates.
+
 ```bash
 curl -s -X PUT "$API/dev/drivers/$DRIVER1_ID/location" -H "$CT" \
-  -d '{"latitude":30.0444,"longitude":31.2357}'
+  -d '{"latitude":30.499,"longitude":31.299}'
 
 curl -s -X POST "$API/dev/drivers/$DRIVER1_ID/presence" -H "$CT" \
   -d '{"status":"IDLE"}'
 ```
 
 Repeat for driver 2 at a different nearby point, for example
-`30.0460, 31.2380`. Each location response should include the Cairo `cityId`;
+`30.501, 31.301`. Each location response should include the Cairo `cityId`;
 the presence response contains only `driverId` and `status`.
 
 Start heartbeats in two terminals (or a loop) because dev presence uses the
@@ -229,8 +233,8 @@ As the rider:
 curl -s -X POST "$API/rides" -H "$CT" \
   -H "Authorization: Bearer $RIDER_TOKEN" \
   -d '{
-    "pickup":{"latitude":30.0450,"longitude":31.2360,"address":"Cairo pickup"},
-    "dropoff":{"latitude":30.0600,"longitude":31.2500,"address":"Cairo dropoff"},
+    "pickup":{"latitude":30.5000,"longitude":31.3000,"address":"Cairo pickup"},
+    "dropoff":{"latitude":30.5200,"longitude":31.3200,"address":"Cairo dropoff"},
     "paymentMethod":"CASH"
   }'
 ```

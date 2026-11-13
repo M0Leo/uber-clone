@@ -322,16 +322,17 @@ describe("RealtimeGateway publisher", () => {
 });
 
 describe("RealtimeGateway Redis adapter", () => {
-  it("installs the Redis adapter and quits both duplicate clients on destroy", async () => {
+  it("installs the Redis adapter on the namespace's root server", async () => {
     const { gateway, redis } = createGateway();
-    const { server, adapter } = createServerMock();
+    const adapter = jest.fn();
+    const namespace = { to: jest.fn(), server: { adapter } };
     const pub = { quit: jest.fn().mockResolvedValue("OK") };
     const sub = { quit: jest.fn().mockResolvedValue("OK") };
     const redisAdapter = { adapter: "redis" };
     redis.duplicate.mockReturnValueOnce(pub).mockReturnValueOnce(sub);
     jest.mocked(createAdapter).mockReturnValue(redisAdapter as never);
 
-    gateway.afterInit(server as never);
+    gateway.afterInit(namespace as never);
 
     expect(redis.duplicate).toHaveBeenCalledTimes(2);
     expect(createAdapter).toHaveBeenCalledWith(pub, sub);

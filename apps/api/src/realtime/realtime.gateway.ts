@@ -17,7 +17,7 @@ import {
   type RideUpdatedPayload,
 } from "@repo/shared";
 import { createAdapter } from "@socket.io/redis-adapter";
-import type { Server, Socket } from "socket.io";
+import type { Namespace, Socket } from "socket.io";
 import { PrismaService } from "../prisma/prisma.service";
 import { RedisService } from "../redis/redis.service";
 import { authenticateSocketToken } from "./realtime.auth";
@@ -39,7 +39,7 @@ export class RealtimeGateway
     OnModuleDestroy
 {
   @WebSocketServer()
-  server: Server;
+  server: Namespace;
 
   private readonly logger = new Logger(RealtimeGateway.name);
   private pubClient?: ReturnType<RedisService["duplicate"]>;
@@ -51,12 +51,12 @@ export class RealtimeGateway
     private readonly redis: RedisService,
   ) {}
 
-  afterInit(server: Server): void {
+  afterInit(server: Namespace): void {
     const pubClient = this.redis.duplicate();
     const subClient = this.redis.duplicate();
     this.pubClient = pubClient;
     this.subClient = subClient;
-    server.adapter(createAdapter(pubClient, subClient));
+    server.server.adapter(createAdapter(pubClient, subClient));
   }
 
   async handleConnection(socket: Socket): Promise<void> {

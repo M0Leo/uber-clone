@@ -10,6 +10,10 @@ import {
 import { DispatchScheduler } from "../../src/dispatch/dispatch.scheduler";
 import { Prisma } from "../../src/generated/prisma/client";
 
+jest.mock("@nestjs/config", () => ({
+  ConfigService: class ConfigService {},
+}));
+
 jest.mock("../../src/prisma/prisma.service", () => ({
   PrismaService: class PrismaService {},
 }));
@@ -924,6 +928,19 @@ describe("DispatchScheduler", () => {
 
       releaseFind([]);
       await first;
+    });
+  });
+
+  describe("dependency metadata", () => {
+    it("declares ConfigService as a runtime dependency for Nest DI", () => {
+      const parameterTypes = Reflect.getMetadata(
+        "design:paramtypes",
+        DispatchScheduler,
+      ) as unknown[];
+
+      expect((parameterTypes[4] as { name: string }).name).toBe(
+        "ConfigService",
+      );
     });
   });
 
