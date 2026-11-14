@@ -406,19 +406,29 @@ export class DispatchScheduler implements OnModuleInit, OnModuleDestroy {
       }
 
       if (!driver.cityId) {
-        await this.prisma.driver.update({
-          where: { id: driver.id },
+        const repaired = await this.prisma.driver.updateMany({
+          where: { id: driver.id, status: "BUSY" },
           data: { status: "OFFLINE", isOnline: false, isAvailable: false },
         });
+
+        if (repaired.count === 0) {
+          return;
+        }
+
         await this.presence.setOffline(driver.id, null);
         await this.redis.client.del(driverOfferKey(driver.id));
         return;
       }
 
-      await this.prisma.driver.update({
-        where: { id: driver.id },
+      const repaired = await this.prisma.driver.updateMany({
+        where: { id: driver.id, status: "BUSY" },
         data: { status: "IDLE", isOnline: true, isAvailable: true },
       });
+
+      if (repaired.count === 0) {
+        return;
+      }
+
       await this.setIdlePresence(driver);
 
       if (redisStatus === "OFFERED") {

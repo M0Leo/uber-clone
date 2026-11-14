@@ -69,6 +69,7 @@ function createPrismaMock() {
       findMany: jest.fn(),
       findUnique: jest.fn(),
       update: jest.fn(),
+      updateMany: jest.fn(),
     },
   };
 }
@@ -135,6 +136,7 @@ function createScheduler(
   prisma.driver.findMany.mockResolvedValue([]);
   prisma.driver.findUnique.mockResolvedValue(null);
   prisma.driver.update.mockResolvedValue({});
+  prisma.driver.updateMany.mockResolvedValue({ count: 1 });
 
   presence.currentStatus.mockResolvedValue(null);
   presence.releaseOffer.mockResolvedValue(true);
@@ -801,8 +803,8 @@ describe("DispatchScheduler", () => {
         { [driverId]: "BUSY" },
       );
 
-      expect(mocks.prisma.driver.update).toHaveBeenCalledWith({
-        where: { id: driverId },
+      expect(mocks.prisma.driver.updateMany).toHaveBeenCalledWith({
+        where: { id: driverId, status: "BUSY" },
         data: { status: "IDLE", isOnline: true, isAvailable: true },
       });
       expect(mocks.redis.client.set).toHaveBeenCalledWith(
@@ -817,6 +819,25 @@ describe("DispatchScheduler", () => {
         30.0444196,
         31.2357116,
       );
+      expect(mocks.presence.setBusy).not.toHaveBeenCalled();
+    });
+
+    it("does not resurrect a driver made offline during stale BUSY repair", async () => {
+      const mocks = createScheduler();
+      mocks.prisma.driver.updateMany.mockResolvedValue({ count: 0 });
+
+      await sweepPresence(
+        mocks,
+        [driverRow({ status: "BUSY", rides: [] })],
+        { [driverId]: "BUSY" },
+      );
+
+      expect(mocks.prisma.driver.updateMany).toHaveBeenCalledWith({
+        where: { id: driverId, status: "BUSY" },
+        data: { status: "IDLE", isOnline: true, isAvailable: true },
+      });
+      expect(mocks.redis.client.set).not.toHaveBeenCalled();
+      expect(mocks.presence.addToGeo).not.toHaveBeenCalled();
       expect(mocks.presence.setBusy).not.toHaveBeenCalled();
     });
 
