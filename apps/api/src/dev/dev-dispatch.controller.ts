@@ -35,7 +35,6 @@ export class DevDispatchController {
     dto: UpdateDriverLocationInput,
   ): Promise<{
     driverId: string;
-    cityId: string;
     latitude: number;
     longitude: number;
   }> {

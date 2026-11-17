@@ -2,11 +2,10 @@ import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 
 import type { AuthUser } from "../auth/types/auth-user.type";
-import { CityService } from "../cities/city.service";
 import { DomainException } from "../common/exceptions/domain.exception";
-import { haversineKm } from "../common/geo";
 import { DispatchService } from "../dispatch/dispatch.service";
-import { PresenceService } from "../dispatch/presence.service";
+import { DRIVER_HEARTBEAT_STALE_MS } from "../dispatch/dispatch.constants";
+import { DriverLocationService } from "../dispatch/driver-location.service";
 import { mapPayment, mapRide } from "../drivers/driver.mapper";
 import {
   driverRideInclude,
@@ -43,7 +42,6 @@ const RIDE_HISTORY_STATUSES = ["COMPLETED", "CANCELLED"] as const;
 const COMPLETED_RIDE_VISIBLE_MS = 60 * 1000;
 const NEARBY_DRIVER_RADIUS_KM = 3;
 const NEARBY_DRIVER_LIMIT = 20;
-const DRIVER_LOCATION_STALE_MS = 2 * 60 * 1000;
 
 type RideClient = Pick<Prisma.TransactionClient, "ride">;
 
@@ -167,9 +165,8 @@ export class RidesService {
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
     private readonly routing: RoutingService,
-    private readonly cities: CityService,
     private readonly dispatch: DispatchService,
-    private readonly presence: PresenceService,
+    private readonly locations: DriverLocationService,
     private readonly realtime: RealtimeGateway,
   ) {}
 
@@ -192,14 +189,8 @@ export class RidesService {
       readPricingConfig(this.config),
       route,
     );
-    const city = await this.cities.require(
-      dto.pickup.latitude,
-      dto.pickup.longitude,
-    );
 
     const ride = await this.prisma.$transaction(async (tx) => {
-      // Serialize create attempts for this rider across API instances so two
-      // concurrent requests cannot both pass the active-ride check.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))`;
 
       await this.expireStaleRequests(tx, userId);
@@ -223,7 +214,6 @@ export class RidesService {
       return tx.ride.create({
         data: {
           riderId: userId,
-          cityId: city.id,
           status: "REQUESTED",
           paymentMethod: dto.paymentMethod,
           currency: estimate.currency,
@@ -316,15 +306,6 @@ export class RidesService {
     });
 
     if (result.offerDriverId) {
-      try {
-        await this.presence.releaseOffer(result.offerDriverId, rideId);
-      } catch (error) {
-        this.logger.error(
-          `Offer release failed after changing fare for ride ${rideId}`,
-          error,
-        );
-      }
-
       this.realtime.emitOfferClosed(result.offerDriverId, {
         rideId,
         reason: "FARE_CHANGED",
@@ -362,8 +343,7 @@ export class RidesService {
 
       let assignedDriverId: string | null = null;
       let driver: {
-        isOnline: boolean;
-        cityId: string | null;
+        status: "OFFLINE" | "IDLE" | "BUSY";
         currentLatitude: Prisma.Decimal | null;
         currentLongitude: Prisma.Decimal | null;
       } | null = null;
@@ -373,8 +353,7 @@ export class RidesService {
         driver = await tx.driver.findUnique({
           where: { id: existing.driverId },
           select: {
-            isOnline: true,
-            cityId: true,
+            status: true,
             currentLatitude: true,
             currentLongitude: true,
           },
@@ -421,7 +400,7 @@ export class RidesService {
         }
       }
 
-      if (assignedDriverId && driver?.isOnline) {
+      if (assignedDriverId && driver?.status !== "OFFLINE") {
         await tx.driver.update({
           where: { id: assignedDriverId },
           data: { status: "IDLE", isOnline: true, isAvailable: true },
@@ -437,10 +416,9 @@ export class RidesService {
         ride,
         offerDriverId: releasedOfferDriverId,
         idleDriver:
-          assignedDriverId && driver?.isOnline
+          assignedDriverId && driver && driver.status !== "OFFLINE"
             ? {
                 id: assignedDriverId,
-                cityId: driver.cityId,
                 currentLatitude: driver.currentLatitude,
                 currentLongitude: driver.currentLongitude,
               }
@@ -448,33 +426,20 @@ export class RidesService {
       };
     });
 
-    if (result.offerDriverId) {
-      try {
-        await this.presence.releaseOffer(result.offerDriverId, rideId);
-      } catch (error) {
-        this.logger.error(
-          `Offer release failed after cancelling ride ${rideId}`,
-          error,
-        );
-      }
-    }
-
     if (
       result.idleDriver &&
-      result.idleDriver.cityId &&
       result.idleDriver.currentLatitude !== null &&
       result.idleDriver.currentLongitude !== null
     ) {
       try {
-        await this.presence.setIdle(
+        await this.locations.upsert(
           result.idleDriver.id,
-          result.idleDriver.cityId,
           result.idleDriver.currentLatitude.toNumber(),
           result.idleDriver.currentLongitude.toNumber(),
         );
       } catch (error) {
         this.logger.error(
-          `Presence cleanup failed after cancelling ride ${rideId} for driver ${result.idleDriver.id}`,
+          `Location index update failed after cancelling ride ${rideId} for driver ${result.idleDriver.id}`,
           error,
         );
       }
@@ -506,7 +471,6 @@ export class RidesService {
       select: {
         id: true,
         status: true,
-        cityId: true,
         vehicle: { select: { approvalStatus: true } },
       },
     });
@@ -544,7 +508,6 @@ export class RidesService {
             status: true,
             driverId: true,
             estimatedFare: true,
-            cityId: true,
             riderId: true,
           },
         });
@@ -561,18 +524,6 @@ export class RidesService {
             409,
             "RIDE_NOT_AVAILABLE",
             "This ride is no longer available",
-          );
-        }
-
-        if (
-          !requestedRide.cityId ||
-          !driver.cityId ||
-          driver.cityId !== requestedRide.cityId
-        ) {
-          throw new DomainException(
-            409,
-            "RIDE_NOT_AVAILABLE",
-            "Driver is no longer in this ride's city",
           );
         }
 
@@ -620,7 +571,9 @@ export class RidesService {
           where: {
             id: driver.id,
             status: "IDLE",
-            cityId: requestedRide.cityId,
+            lastHeartbeatAt: {
+              gte: new Date(Date.now() - DRIVER_HEARTBEAT_STALE_MS),
+            },
           },
           data: { status: "BUSY", isOnline: true, isAvailable: false },
         });
@@ -674,15 +627,12 @@ export class RidesService {
     }
 
     try {
-      await this.presence.acceptOffer(driver.id, rideId);
-      if (ride.cityId) {
-        await this.presence.removeFromGeo(ride.cityId, driver.id);
-      }
+      await this.locations.remove(driver.id);
     } catch (error) {
       // Postgres is authoritative. A Redis outage must not turn a committed
       // acceptance into a client-visible failure; the scheduler reconciles it.
       this.logger.error(
-        `Presence cleanup failed after accepting ride ${rideId} for driver ${driver.id}`,
+        `Location index cleanup failed after accepting ride ${rideId} for driver ${driver.id}`,
         error,
       );
     }
@@ -917,7 +867,7 @@ export class RidesService {
         where: { id: driver.id },
         data: {
           totalRides: { increment: 1 },
-          ...(driver.isOnline
+          ...(driver.status !== "OFFLINE"
             ? { status: "IDLE", isOnline: true, isAvailable: true }
             : { status: "OFFLINE", isOnline: false, isAvailable: false }),
         },
@@ -932,21 +882,19 @@ export class RidesService {
     });
 
     if (
-      result.driver.isOnline &&
-      result.driver.cityId &&
+      result.driver.status !== "OFFLINE" &&
       result.driver.currentLatitude !== null &&
       result.driver.currentLongitude !== null
     ) {
       try {
-        await this.presence.setIdle(
+        await this.locations.upsert(
           result.driver.id,
-          result.driver.cityId,
           result.driver.currentLatitude.toNumber(),
           result.driver.currentLongitude.toNumber(),
         );
       } catch (error) {
         this.logger.error(
-          `Presence cleanup failed after completing ride ${rideId} for driver ${result.driver.id}`,
+          `Location index update failed after completing ride ${rideId} for driver ${result.driver.id}`,
           error,
         );
       }
@@ -1135,27 +1083,29 @@ export class RidesService {
 
     const latitude = ride.pickupLatitude.toNumber();
     const longitude = ride.pickupLongitude.toNumber();
-    const latitudeDelta = NEARBY_DRIVER_RADIUS_KM / 111.32;
-    const longitudeDelta =
-      NEARBY_DRIVER_RADIUS_KM /
-      (111.32 * Math.max(Math.cos((latitude * Math.PI) / 180), 0.0001));
-    const staleBefore = new Date(Date.now() - DRIVER_LOCATION_STALE_MS);
+    const candidates = await this.locations.nearby(
+      latitude,
+      longitude,
+      NEARBY_DRIVER_LIMIT,
+      NEARBY_DRIVER_RADIUS_KM,
+    );
 
+    if (candidates.length === 0) {
+      return { drivers: [] };
+    }
+
+    const staleBefore = new Date(Date.now() - DRIVER_HEARTBEAT_STALE_MS);
     const drivers = await this.prisma.driver.findMany({
       where: {
+        id: { in: candidates.map((candidate) => candidate.driverId) },
+        status: "IDLE",
         isOnline: true,
         isAvailable: true,
-        currentLatitude: {
-          not: null,
-          gte: latitude - latitudeDelta,
-          lte: latitude + latitudeDelta,
-        },
-        currentLongitude: {
-          not: null,
-          gte: longitude - longitudeDelta,
-          lte: longitude + longitudeDelta,
-        },
-        lastLocationUpdate: { gte: staleBefore },
+        lastHeartbeatAt: { gte: staleBefore },
+        currentLatitude: { not: null },
+        currentLongitude: { not: null },
+        vehicle: { is: { approvalStatus: "APPROVED" } },
+        offers: { none: { resolution: null } },
       },
       select: {
         id: true,
@@ -1164,37 +1114,28 @@ export class RidesService {
         lastLocationUpdate: true,
       },
     });
+    const driversById = new Map(drivers.map((driver) => [driver.id, driver]));
 
-    const nearby = drivers.flatMap((driver) => {
+    const nearby = candidates.flatMap((candidate) => {
+      const driver = driversById.get(candidate.driverId);
+
       if (
+        !driver ||
         driver.currentLatitude === null ||
         driver.currentLongitude === null ||
         driver.lastLocationUpdate === null ||
-        driver.lastLocationUpdate < staleBefore
+        candidate.distanceKm > NEARBY_DRIVER_RADIUS_KM + 0.001
       ) {
-        return [];
-      }
-
-      const driverLatitude = driver.currentLatitude.toNumber();
-      const driverLongitude = driver.currentLongitude.toNumber();
-      const distanceKm = haversineKm(
-        latitude,
-        longitude,
-        driverLatitude,
-        driverLongitude,
-      );
-
-      if (distanceKm > NEARBY_DRIVER_RADIUS_KM + 0.001) {
         return [];
       }
 
       return [
         {
           driverId: driver.id,
-          latitude: driverLatitude,
-          longitude: driverLongitude,
+          latitude: driver.currentLatitude.toNumber(),
+          longitude: driver.currentLongitude.toNumber(),
           updatedAt: driver.lastLocationUpdate.toISOString(),
-          distanceKm,
+          distanceKm: candidate.distanceKm,
         },
       ];
     });
@@ -1220,8 +1161,7 @@ export class RidesService {
       where: { userId },
       select: {
         id: true,
-        isOnline: true,
-        cityId: true,
+        status: true,
         currentLatitude: true,
         currentLongitude: true,
       },

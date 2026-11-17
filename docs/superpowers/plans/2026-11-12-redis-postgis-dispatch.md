@@ -1,5 +1,10 @@
 # Redis GEO + PostGIS Sequential Dispatch Implementation Plan
 
+> **Superseded:** This plan's city/service-area and Redis presence model was
+> replaced by
+> [`2026-11-16-simplify-dispatch.md`](./2026-11-16-simplify-dispatch.md). Keep
+> this document only as historical context.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Replace driver-initiated ride requests with server-driven sequential dispatch: find the nearest eligible driver in the pickup city, offer the ride for 15 seconds, advance on reject/timeout, and assign exactly one driver and one ride atomically.

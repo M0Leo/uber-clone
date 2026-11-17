@@ -3,7 +3,7 @@
 This is the API-first contract for the NestJS API in [`apps/api`](../apps/api).
 It has two parts:
 
-- **Implemented** — authentication, profile management, PostGIS service areas,
+- **Implemented** — authentication, profile management,
   the driver workspace (profile, status, heartbeat, location, current offer,
   nearby requests, ride history, earnings, and ratings), vehicle
   registration/management, rider fare estimates, ride requests, fare updates,
@@ -141,7 +141,6 @@ details:
 | `403 Forbidden` | Authenticated but role is not allowed (roles guard) |
 | `404 Not Found` | User, driver profile, ride, offer, or other addressed resource no longer exists |
 | `409 Conflict` | Email/phone already registered; driver profile already exists; driver is offline/busy/has an active ride; ride or offer state changed; fare changed; invalid ride transition |
-| `422 Unprocessable Entity` | A coordinate is outside every PostGIS service area (`CITY_NOT_SUPPORTED`) |
 | `500 Internal Server Error` | Unexpected database/server failure |
 
 ---
@@ -162,8 +161,8 @@ details:
 | `GET` | `/drivers/me` | `DRIVER` | Get own driver profile |
 | `PATCH` | `/drivers/me` | `DRIVER` | Update own driver profile |
 | `PATCH` | `/drivers/me/status` | `DRIVER` | Go online/offline and available/unavailable (optionally with coordinates) |
-| `PUT` | `/drivers/me/location` | `DRIVER` | Publish current location and refresh city/GEO membership |
-| `POST` | `/drivers/me/heartbeat` | `DRIVER` | Refresh the 30-second presence TTL |
+| `PUT` | `/drivers/me/location` | `DRIVER` | Publish current location, refresh heartbeat, and update the global GEO index |
+| `POST` | `/drivers/me/heartbeat` | `DRIVER` | Refresh `lastHeartbeatAt` |
 | `GET` | `/drivers/me/offer` | `DRIVER` | Read the current 15-second offer |
 | `GET` | `/drivers/me/ride-requests` | `DRIVER` | List nearby open ride requests |
 | `GET` | `/drivers/me/rides` | `DRIVER` | Own ride history |
@@ -197,79 +196,65 @@ details:
 
 ## Dispatch and presence
 
-### Service areas and city matching
+### Global 3 km search
 
-PostGIS is the authority for service areas. The `City` table stores a
-`geography(MultiPolygon, 4326)` boundary with a GiST index. `CityService.resolve`
-uses `ST_Covers` and chooses the smallest containing polygon. Every ride is
-created only when its pickup lies inside a city (`422 CITY_NOT_SUPPORTED`
-otherwise), and a driver must have a city before going online.
+Dispatch is not city-scoped. Any valid pickup coordinate is accepted; the only
+geographic rule is the 3 km radius. `DriverLocationService` maintains one
+global Redis GEO set, `drivers:locations`.
 
-Dispatch is **strictly same-city and within 3 km** of the ride pickup:
-
-- drivers are never matched across city boundaries;
-- candidates come from the rider's `City.id` GEO index, not the driver's
-  self-reported address;
-- the match radius is `DISPATCH_RADIUS_KM = 3`;
-- at most 25 candidates are considered per dispatch attempt;
-- drivers with any prior `RideOffer` for the ride are excluded, even if that
-  offer was rejected or expired;
-- unrated drivers are eligible; there is no rating threshold;
-- vehicle-type filtering is deferred. The only vehicle gate is `APPROVED`.
-
-The seeded `cairo` and `alexandria` polygons are development service areas, not
-production boundaries. Replace them with real polygons before deploying.
+- Candidates come from `GEOSEARCH drivers:locations FROMLONLAT ... BYRADIUS 3
+  km ASC COUNT 25 WITHDIST`.
+- Postgres filters candidates by `status = IDLE`, `isOnline = true`,
+  `isAvailable = true`, `lastHeartbeatAt` within 30 seconds, an `APPROVED`
+  vehicle, and no unresolved `RideOffer`.
+- Drivers with any prior `RideOffer` for the ride are excluded, even if that
+  offer was rejected or expired.
+- Unrated drivers are eligible; there is no rating threshold.
+- Vehicle-type filtering is deferred. The only vehicle gate is `APPROVED`.
 
 ### Driver status
 
-Persisted `Driver.status` is `OFFLINE | IDLE | BUSY`. `OFFERED` exists only in
-Redis while a driver has an active 15-second offer.
+Persisted `Driver.status` is `OFFLINE | IDLE | BUSY`. There is no `OFFERED`
+status. A driver remains `IDLE` while holding a 15-second offer and becomes
+`BUSY` only on accept.
 
 | Status | Where | Meaning |
 | --- | --- | --- |
-| `OFFLINE` | Postgres (and no Redis status) | Not receiving dispatch; not in GEO |
-| `IDLE` | Postgres + Redis | Online, available, in the city GEO index |
-| `OFFERED` | Redis only | Holding one active offer; removed from GEO by the Lua claim |
-| `BUSY` | Postgres + Redis | On an active ride or unavailable; removed from GEO |
+| `OFFLINE` | Postgres | Not receiving dispatch; not in GEO |
+| `IDLE` | Postgres + Redis | Online, available, in the global GEO set |
+| `BUSY` | Postgres | On an active ride or unavailable; not in GEO |
 
 `isOnline` and `isAvailable` remain in the database for backward compatibility.
 They are projections of `status`: `isOnline = status !== "OFFLINE"` and
 `isAvailable = status === "IDLE"` in API responses. A driver with an active
 `ACCEPTED` or `IN_PROGRESS` ride is always `BUSY`.
 
-### Heartbeat and presence TTL
+### Heartbeat and freshness
 
 The driver app sends `POST /drivers/me/heartbeat` every **10 seconds** while
-online or on an active ride. The Redis status key has a **30-second TTL**.
-The heartbeat Lua script refreshes the existing status and never replaces
-`OFFERED` or `BUSY` with `IDLE`. After the script, `DriversService.heartbeat`
-re-adds an `IDLE` driver to GEO or removes a non-idle driver from GEO.
+online or on an active ride. The heartbeat updates `Driver.lastHeartbeatAt`.
+A driver is stale when it is older than **30 seconds**.
 
-If heartbeats stop, the status key expires. The scheduler's presence sweep
-(every 10 ticks, about every 10 seconds) then:
+`PUT /drivers/me/location` updates coordinates, `lastLocationUpdate`, and
+`lastHeartbeatAt`; it is not a substitute for the heartbeat. The scheduler's
+driver sweep (every 10 ticks, about every 10 seconds):
 
-- marks a driver with no active ride `OFFLINE` and removes presence/offer keys;
-- restores `BUSY` for a driver with an active ride, so an abandoned socket
-  cannot disrupt a live trip;
-- repairs an `OFFERED` key with no unresolved offer and vice versa.
+- marks a non-busy driver with a stale heartbeat or no coordinates `OFFLINE`,
+  removes it from GEO, resolves any live offer, and retries that offer's ride;
+- restores `BUSY` for a driver with an active ride;
+- repairs an orphaned `BUSY` driver back to `IDLE` when it has a fresh
+  heartbeat and no active ride;
+- re-adds `IDLE` drivers with fresh heartbeats and coordinates to GEO.
 
-`PATCH /drivers/me/status` with `latitude`/`longitude` is the other way to
-refresh presence when going online. `PUT /drivers/me/location` updates the
-driver's city and GEO location; it does not replace heartbeats.
-
-### Redis keys and TTLs
+### Redis keys
 
 | Key | Type | TTL | Purpose |
 | --- | --- | --- | --- |
-| `geo:<cityId>` | GEO set | none | Driver locations inside one city; used by `GEOSEARCH` |
-| `driver:<driverId>:status` | string | 30 s | `IDLE`, `OFFERED`, or `BUSY` |
-| `driver:<driverId>:offer` | string | 15 s | Ride ID of the current offer |
-| `lock:driver:<driverId>` | string token | 5 s | Serializes claim/release/accept cleanup per driver |
-| `lock:ride:<rideId>` | string token | 5 s | Serializes dispatch attempts per ride |
+| `drivers:locations` | GEO set | none | Global driver locations; used by `GEOSEARCH` |
+| Socket.IO adapter keys | managed by Socket.IO | managed | Cross-instance realtime rooms |
 
-Releases and claims use Lua scripts so the status transition, offer key, and GEO
-membership are atomic. Postgres is the final authority; Redis is the presence and
-dispatch cache.
+Postgres is the final authority for driver status, offers, rides, acceptance,
+and expiry. Redis is only the location index and realtime adapter.
 
 ### Sequential offer lifecycle
 
@@ -279,15 +264,16 @@ dispatch cache.
 2. Dispatch requires the ride to be `REQUESTED`, unassigned, and not marked
    `dispatchExhaustedAt`; any active unexpired offer means the ride is already
    being offered.
-3. Candidates are read from `geo:<cityId>` with `GEOSEARCH ... BYRADIUS 3 km
-   ASC`, capped at 25. Redis filters `IDLE` and no offer key; Postgres then
-   verifies `IDLE`, `isAvailable`, same `cityId`, and an `APPROVED` vehicle.
+3. Candidates are read from `drivers:locations` with
+   `GEOSEARCH ... BYRADIUS 3 km ASC`, capped at 25. Postgres then verifies
+   `IDLE`, `isOnline`, `isAvailable`, fresh `lastHeartbeatAt`, an `APPROVED`
+   vehicle, and no live offer.
 4. Drivers with a prior `RideOffer` row for the ride are removed. The first
-   eligible candidate is claimed under `lock:driver:<id>` by a Lua script that
-   atomically changes `IDLE -> OFFERED`, writes `driver:<id>:offer`, and removes
-   the driver from GEO.
-5. Creating the `RideOffer` row and emitting `ride:offer` happens only after the
-   claim succeeds. The offer is valid for 15 seconds (`OFFER_TTL_MS`).
+   eligible candidate gets a new `RideOffer` row. The partial unique indexes
+   make concurrent dispatch safe: a losing insert advances to the next
+   candidate. The driver stays `IDLE`.
+5. The dispatcher emits `ride:offer` after the insert. The offer is valid for
+   15 seconds (`OFFER_TTL_MS`).
 6. Only one offer per ride is active. Accept, reject, timeout, fare change,
    ride cancellation, or driver offline resolves it; the scheduler then offers
    the ride to the next candidate on a later tick.
@@ -303,10 +289,10 @@ offer through `GET /drivers/me/offer` or the `ride:offer` event.
 ### Atomic reservation and uniqueness
 
 Accepting a ride is a single Prisma transaction with conditional updates for the
-driver (`status = IDLE -> BUSY`), the ride (`REQUESTED, driverId = null ->
-ACCEPTED`), and the offer (`resolution = null -> ACCEPTED`). If any conditional
-update affects zero rows, the transaction rolls back. No Redis lock is held
-across the accept transaction.
+driver (`status = IDLE -> BUSY` and fresh heartbeat), the ride
+(`REQUESTED, driverId = null -> ACCEPTED`), and the offer
+(`resolution = null -> ACCEPTED`). If any conditional update affects zero rows,
+the transaction rolls back. No Redis lock is used.
 
 Postgres also enforces these partial unique indexes as a final backstop:
 
@@ -319,11 +305,11 @@ Postgres also enforces these partial unique indexes as a final backstop:
 ### Scheduler and recovery
 
 `DispatchScheduler` runs about once per second. It expires overdue offers,
-resolves offers for rides that stopped searching, repairs orphaned offer keys,
-recovers `REQUESTED` rides within the request TTL, and reconciles presence every
-10 ticks. Each step is best-effort and isolated; one failure does not stop the
-other recovery steps. Postgres is authoritative after a Redis failure, and the
-scheduler reconciles stale Redis state.
+resolves offers for rides that stopped searching, recovers `REQUESTED` rides
+within the request TTL, and reconciles driver status/heartbeat with the GEO
+index every 10 ticks. Each step is best-effort and isolated; one failure does
+not stop the other recovery steps. Postgres is authoritative after a Redis
+failure, and the scheduler repairs stale GEO membership.
 
 ### Realtime summary
 
@@ -341,14 +327,14 @@ testing. They return `404` when `NODE_ENV=production`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `PUT` | `/dev/drivers/:driverId/location` | Set a driver's city and coordinates without a browser |
+| `PUT` | `/dev/drivers/:driverId/location` | Set a driver's coordinates and heartbeat |
 | `POST` | `/dev/drivers/:driverId/presence` | Set `IDLE` or `OFFLINE` |
-| `POST` | `/dev/dispatch/reset` | Delete only `geo:*`, `driver:*:status`, and `driver:*:offer` keys |
+| `POST` | `/dev/dispatch/reset` | Delete only `drivers:locations` |
 
-Dev presence uses the normal **30-second** status TTL. It is not a persistent
-override: keep it alive with `POST /drivers/me/heartbeat` every 10 seconds (or
-re-POST presence) while testing. `reset` never flushes Redis and never deletes
-locks or unrelated keys.
+Dev presence uses the normal **30-second** heartbeat freshness threshold. It is
+not a persistent override: keep it alive with `POST /drivers/me/heartbeat` every
+10 seconds (or re-POST presence) while testing. `reset` never flushes Redis and
+never deletes unrelated keys.
 
 ---
 
@@ -632,8 +618,6 @@ The generated client lives in `apps/api/src/generated/prisma`.
 erDiagram
   User ||--o| Driver : "has driver profile"
   User ||--o{ Ride : "requests as rider"
-  City ||--o{ Driver : "service area"
-  City ||--o{ Ride : "pickup city"
   Driver ||--o{ Ride : "fulfils"
   Ride ||--o{ RideOffer : "offered to"
   Driver ||--o{ RideOffer : "receives"
@@ -655,28 +639,21 @@ erDiagram
     UserRole role
     string hashedRefreshToken
   }
-  City {
-    uuid id PK
-    string slug UK
-    string name
-    geography boundary
-  }
   Driver {
     uuid id PK
     uuid userId UK
-    uuid cityId FK
     string licenseNumber
     DriverStatus status
     boolean isOnline
     boolean isAvailable
     decimal rating
     int totalRides
+    datetime lastHeartbeatAt
   }
   Ride {
     uuid id PK
     uuid riderId FK
     uuid driverId FK
-    uuid cityId FK
     RideStatus status
     decimal estimatedFare
     decimal finalFare
@@ -722,7 +699,7 @@ erDiagram
 | --- | --- |
 | `UserRole` | `RIDER`, `DRIVER`, `ADMIN` |
 | `RideStatus` | `REQUESTED`, `ACCEPTED`, `IN_PROGRESS`, `COMPLETED`, `CANCELLED` |
-| `DriverStatus` | `OFFLINE`, `IDLE`, `BUSY` (Redis-only `OFFERED` is not persisted) |
+| `DriverStatus` | `OFFLINE`, `IDLE`, `BUSY` |
 | `PaymentMethod` | `CASH`, `STRIPE` |
 | `PaymentStatus` | `PENDING`, `PROCESSING`, `SUCCEEDED`, `FAILED`, `CANCELLED`, `REFUNDED`, `PARTIALLY_REFUNDED` |
 | `VehicleApprovalStatus` | `PENDING`, `APPROVED`, `REJECTED` |
@@ -753,25 +730,6 @@ Relations: `driver Driver?`, `rides Ride[]`, `payments Payment[]`,
 
 ---
 
-### `City`
-
-A PostGIS service area. Boundaries are `geography(MultiPolygon, 4326)` and are
-indexed with GiST. The migration seeds development polygons for Cairo and
-Alexandria; production deployments must replace them.
-
-| Field | Prisma type | Constraints / default | Notes |
-| --- | --- | --- | --- |
-| `id` | `String` | `@id @default(uuid()) @db.Uuid` | Primary key |
-| `slug` | `String` | `@unique` | Stable city identifier |
-| `name` | `String` | Required | Display name |
-| `boundary` | `Unsupported("geography(MultiPolygon, 4326)")` | Required | PostGIS service area |
-| `createdAt` | `DateTime` | `@default(now())` | |
-| `updatedAt` | `DateTime` | `@updatedAt` | |
-
-Relations: `drivers Driver[]`, `rides Ride[]`.
-
----
-
 ### `Driver`
 
 Driver-specific profile, one-to-one with `User`.
@@ -780,21 +738,21 @@ Driver-specific profile, one-to-one with `User`.
 | --- | --- | --- | --- |
 | `id` | `String` | `@id @default(uuid()) @db.Uuid` | Primary key |
 | `userId` | `String` | `@unique @db.Uuid` | FK → `User.id` |
-| `cityId` | `String?` | `@db.Uuid` | FK → `City.id`; null outside every service area |
 | `licenseNumber` | `String` | Required | |
-| `status` | `DriverStatus` | `@default(OFFLINE)` | `OFFLINE`, `IDLE`, or `BUSY`; `OFFERED` is Redis-only |
+| `status` | `DriverStatus` | `@default(OFFLINE)` | `OFFLINE`, `IDLE`, or `BUSY` |
 | `isOnline` | `Boolean` | `@default(false)` | Legacy projection of `status` |
 | `isAvailable` | `Boolean` | `@default(false)` | Legacy projection of `status = IDLE` |
 | `rating` | `Decimal` | `@default(0) @db.Decimal(3, 2)` | Aggregate driver rating |
 | `totalRides` | `Int` | `@default(0)` | |
 | `currentLatitude` | `Decimal?` | `@db.Decimal(10, 8)` | Last known location |
 | `currentLongitude` | `Decimal?` | `@db.Decimal(11, 8)` | Last known location |
-| `lastLocationUpdate` | `DateTime?` | Nullable | |
+| `lastLocationUpdate` | `DateTime?` | Nullable | Last coordinate update |
+| `lastHeartbeatAt` | `DateTime?` | Nullable | Freshness marker; stale after 30 seconds |
 
-Relations: `user User`, `city City?`, `rides Ride[]`, `offers RideOffer[]`,
+Relations: `user User`, `rides Ride[]`, `offers RideOffer[]`,
 `payments Payment[]`, `ratings ratings[]`, `vehicle Vehicle?`.
 
-Index: `(status, cityId)`.
+Index: `(status, lastHeartbeatAt)`.
 
 ---
 
@@ -807,7 +765,6 @@ A trip requested by a rider and fulfilled by an optional driver.
 | `id` | `String` | `@id @default(uuid()) @db.Uuid` | Primary key |
 | `riderId` | `String` | `@db.Uuid` | FK → `User.id` |
 | `driverId` | `String?` | `@db.Uuid` | FK → `Driver.id`; null until matched |
-| `cityId` | `String?` | `@db.Uuid` | FK → `City.id`; pickup service area |
 | `status` | `RideStatus` | `@default(REQUESTED)` | |
 | `dispatchExhaustedAt` | `DateTime?` | Nullable | Set when no candidate remains; cleared by retry or fare change |
 | `pickupLatitude` | `Decimal` | `@db.Decimal(10, 8)` | |
@@ -835,11 +792,11 @@ A trip requested by a rider and fulfilled by an optional driver.
 | `createdAt` | `DateTime` | `@default(now())` | |
 | `updatedAt` | `DateTime` | `@updatedAt` | |
 
-Relations: `rider User`, `driver Driver?`, `city City?`, `offers RideOffer[]`,
+Relations: `rider User`, `driver Driver?`, `offers RideOffer[]`,
 `payments Payment[]`, `ratings ratings[]`.
 
 Indexes: `(status, pickupLatitude, pickupLongitude)`, `(driverId, status)`,
-`(cityId, status)`, plus the partial unique active-ride index described below.
+plus the partial unique active-ride index described below.
 
 ---
 
@@ -1005,7 +962,6 @@ Domain errors use a machine-readable `code` alongside the standard envelope:
 | `VEHICLE_NOT_FOUND` | 404 | Caller has no vehicle |
 | `PLATE_TAKEN` | 409 | Plate number already registered |
 | `VEHICLE_NOT_APPROVED` | 409 | Driver cannot go online without an approved vehicle |
-| `CITY_NOT_SUPPORTED` | 422 | Coordinate is outside every PostGIS service area |
 | `LOCATION_REQUIRED` | 409 | Driver has no coordinates for going online |
 | `DRIVER_HAS_ACTIVE_RIDE` | 409 | Vehicle cannot change or driver cannot go offline during an active ride |
 | `DRIVER_NOT_AVAILABLE` | 409 | Driver is offline, busy, or has no approved vehicle |
@@ -1229,8 +1185,8 @@ type Rating = {
 | D2 | `GET` | `/drivers/me` | `DRIVER` | Get own driver profile |
 | D3 | `PATCH` | `/drivers/me` | `DRIVER` | Update own driver profile |
 | D4 | `PATCH` | `/drivers/me/status` | `DRIVER` | Go online/offline and available/unavailable (optionally with coordinates) |
-| D5 | `PUT` | `/drivers/me/location` | `DRIVER` | Publish current location and city/GEO membership |
-| D12 | `POST` | `/drivers/me/heartbeat` | `DRIVER` | Refresh the 30-second presence TTL |
+| D5 | `PUT` | `/drivers/me/location` | `DRIVER` | Publish current location, refresh heartbeat, and update GEO |
+| D12 | `POST` | `/drivers/me/heartbeat` | `DRIVER` | Refresh `lastHeartbeatAt` |
 | D13 | `GET` | `/drivers/me/offer` | `DRIVER` | Read the current 15-second offer |
 | D6 | `GET` | `/drivers/me/ride-requests` | `DRIVER` | List nearby open ride requests |
 | D7 | `GET` | `/drivers/me/rides` | `DRIVER` | Own ride history |
@@ -1355,32 +1311,30 @@ call.
 
 | Field | Type | Rules |
 | --- | --- | --- |
-| `isOnline` | boolean | `true` requires a current or supplied location inside a service area and an `APPROVED` vehicle |
+| `isOnline` | boolean | `true` requires a current or supplied coordinate and an `APPROVED` vehicle |
 | `isAvailable` | boolean | Can only be `true` while online |
 | `latitude` | number | −90..90; must be supplied together with `longitude` |
 | `longitude` | number | −180..180; must be supplied together with `latitude` |
 
 **Rules**
 
-- Going online requires an `APPROVED` vehicle (`409 VEHICLE_NOT_APPROVED`), a
-  location (`409 LOCATION_REQUIRED`), and a PostGIS service area
-  (`422 CITY_NOT_SUPPORTED`).
-- Going online stores the containing `City.id`, becomes `IDLE` when available,
-  and starts/refreshes Redis presence. A driver with an active ride is forced
-  `BUSY` and unavailable.
+- Going online requires an `APPROVED` vehicle (`409 VEHICLE_NOT_APPROVED`) and
+  a coordinate (`409 LOCATION_REQUIRED`). Any valid coordinate is accepted.
+- Going online becomes `IDLE` when available and adds the driver to the global
+  Redis GEO set. A driver with an active ride is forced `BUSY` and unavailable.
 - Going offline forces `OFFLINE` and `isAvailable = false`; a driver with an
   active `ACCEPTED`/`IN_PROGRESS` ride receives `409 DRIVER_HAS_ACTIVE_RIDE`.
   Going offline resolves any open offer and re-dispatches that ride.
-- `isOnline`/`isAvailable` are projections of `Driver.status`; `OFFERED` is
-  never persisted.
-- Heartbeats are still required every 10 seconds; this endpoint is not a
-  substitute for the presence TTL.
+- `isOnline`/`isAvailable` are projections of `Driver.status`; drivers remain
+  `IDLE` while holding a 15-second offer.
+- Heartbeats are still required every 10 seconds; going online or updating
+  status refreshes `lastHeartbeatAt`, but it is not a substitute for the
+  heartbeat.
 
 **Response — `200 OK`** — `DriverProfile` including `status`.
 
 **Errors:** `404 DRIVER_PROFILE_NOT_FOUND`, `409 DRIVER_NOT_AVAILABLE`,
-`409 VEHICLE_NOT_APPROVED`, `409 LOCATION_REQUIRED`, `409 DRIVER_HAS_ACTIVE_RIDE`,
-`422 CITY_NOT_SUPPORTED`.
+`409 VEHICLE_NOT_APPROVED`, `409 LOCATION_REQUIRED`, `409 DRIVER_HAS_ACTIVE_RIDE`.
 
 ---
 
@@ -1408,16 +1362,13 @@ while online; also used by the movement-free smoke test.
 }
 ```
 
-Updates `currentLatitude`, `currentLongitude`, `lastLocationUpdate`, and the
-containing `cityId`. It moves an `IDLE` driver between city GEO indexes and
-removes an `OFFERED`, `BUSY`, or on-trip driver from GEO; it does not by itself
-refresh the 30-second presence TTL. A coordinate outside every service area sets
-`cityId = null` and takes the driver offline unless an active ride keeps them
-`BUSY`. The response does not include `cityId`.
-
-**Errors:** `400` validation; `404 DRIVER_PROFILE_NOT_FOUND`. An outside-city
-coordinate is not a 422 here: it sets `cityId = null` and takes the driver
+Updates `currentLatitude`, `currentLongitude`, `lastLocationUpdate`, and
+`lastHeartbeatAt`. It updates the global `drivers:locations` GEO entry for an
+`IDLE` driver and removes a `BUSY` or on-trip driver from GEO. Any valid
+coordinate is accepted; a coordinate update does not by itself take the driver
 offline.
+
+**Errors:** `400` validation; `404 DRIVER_PROFILE_NOT_FOUND`.
 
 ---
 
@@ -1458,12 +1409,11 @@ polling fallback; the realtime `ride:offer` event pushes the same data.
 ```
 
 **Rules:** driver must be online, available, and have an approved vehicle,
-otherwise `409 DRIVER_NOT_AVAILABLE`. Nearby search uses a bounding-box index;
-PostGIS is still recommended at larger scale. See
-[Required schema changes](#required-schema-changes). This endpoint is a
-polling/listing fallback; it does **not** grant an offer or define dispatch
-eligibility. Dispatch itself is strict city + 3 km and offers one driver at a
-time (see [Dispatch and presence](#dispatch-and-presence)).
+otherwise `409 DRIVER_NOT_AVAILABLE`. Nearby search uses a bounding-box
+prefilter and is not city-scoped. This endpoint is a polling/listing fallback;
+it does **not** grant an offer or define dispatch eligibility. Dispatch itself
+uses the global Redis GEO index within 3 km and offers one driver at a time (see
+[Dispatch and presence](#dispatch-and-presence)).
 
 ---
 
@@ -1558,9 +1508,8 @@ email, phone, license number, or refresh-token data.
 
 **Role:** `DRIVER` · **Status:** Implemented
 
-Refresh the driver's Redis presence TTL without changing an active offer or
-busy state. The web driver app calls this every 10 seconds while online or on an
-active ride.
+Refresh `lastHeartbeatAt` without changing an active offer or busy state. The
+web driver app calls this every 10 seconds while online or on an active ride.
 
 **Request body:** none.
 
@@ -1570,13 +1519,10 @@ active ride.
 { "status": "IDLE" }
 ```
 
-`status` is the current Redis status (`IDLE`, `OFFERED`, `BUSY`) or the
-persisted status when Redis has no key. An `OFFLINE` driver gets
-`{ "status": "OFFLINE" }` and no presence is created. The Lua heartbeat script
-sets `PEXPIRE` only on an existing key and falls back to the persisted `IDLE` or
-`BUSY` status; it never overwrites `OFFERED`/`BUSY` with `IDLE`. An `IDLE`
-heartbeat refreshes the driver's GEO coordinate; non-idle heartbeats remove it
-from GEO.
+`status` is the persisted `Driver.status`. An `OFFLINE` driver gets
+`{ "status": "OFFLINE" }` and no heartbeat is written. A heartbeat updates
+`lastHeartbeatAt`; an `IDLE` driver is also refreshed in the global GEO set,
+while a `BUSY` driver is removed from GEO.
 
 **Errors:** `404 DRIVER_PROFILE_NOT_FOUND`.
 
@@ -1785,12 +1731,10 @@ Create a ride request. Initial status is `REQUESTED`.
   suggested estimate is not a floor.
 - `Idempotency-Key` is deferred: the client locks duplicate submits, and a
   second active ride returns `409 RIDE_ALREADY_ACTIVE`.
-- The pickup coordinate must lie inside a PostGIS service area; otherwise R2
-  returns `422 CITY_NOT_SUPPORTED` before creating the ride.
-- `Ride.cityId` is stored from the pickup polygon and is the only city used for
-  dispatch. `requestedAt` is set; `driverId` is `null`.
+- Any valid pickup coordinate is accepted; there is no service-area check.
+  `requestedAt` is set and `driverId` is `null`.
 - Initial dispatch runs after commit. The scheduler offers one driver at a time
-  within 3 km in the same city; see
+  within 3 km of the pickup; see
   [Dispatch and presence](#dispatch-and-presence).
 - Expiry is applied lazily when the rider creates a ride or checks the active
   ride. An untaken `REQUESTED` ride older than `RIDE_REQUEST_TTL_SECONDS`
@@ -1888,8 +1832,8 @@ Claim an open ride.
 **Rules**
 
 - Driver must be `IDLE` and have an `APPROVED` vehicle.
-- Driver must not already have an active ride; `Driver.cityId` is not trusted
-  for matching—the offer itself was created by strict same-city dispatch.
+- Driver must not already have an active ride; the offer itself was created by
+  dispatch and is the only source of matching eligibility.
 - Ride must be `REQUESTED` and unassigned.
 - The offer must be unresolved, unexpired, and match both
   `RideOffer.fareAtOffer` and the current `Ride.estimatedFare`.
@@ -1903,9 +1847,8 @@ Claim an open ride.
 
 **Side effects:** sets `driverId`, `acceptedAt`, status `ACCEPTED`,
 `Driver.status = BUSY`, `isOnline = true`, `isAvailable = false`, and clears
-`dispatchExhaustedAt`. The offer is marked `ACCEPTED`; the Lua accept cleanup
-removes the offer key and GEO membership, then `ride:updated` is emitted to the
-rider and driver.
+`dispatchExhaustedAt`. The offer is marked `ACCEPTED`; the driver is removed
+from the Redis GEO set, then `ride:updated` is emitted to the rider and driver.
 
 **Response — `200 OK`** — `Ride`.
 
@@ -2661,13 +2604,13 @@ stateDiagram-v2
 
 | Event | Side effects |
 | --- | --- |
-| Dispatcher offer | Create one unresolved `RideOffer`; Redis `IDLE -> OFFERED` + offer key + GEO remove; emit `ride:offer` |
-| R15 decline/expire | Set `RideOffer.resolution`/`resolvedAt`; release Redis status/offer; emit `offer:closed`; dispatch next candidate |
-| R6 accept | `Ride.driverId`, `acceptedAt`; `Driver BUSY`, unavailable; matching offer `ACCEPTED`; Redis cleanup; emit `ride:updated` |
+| Dispatcher offer | Create one unresolved `RideOffer`; driver stays `IDLE`; emit `ride:offer` |
+| R15 decline/expire | Set `RideOffer.resolution`/`resolvedAt`; emit `offer:closed`; dispatch next candidate |
+| R6 accept | `Ride.driverId`, `acceptedAt`; `Driver BUSY`, unavailable; matching offer `ACCEPTED`; remove from GEO; emit `ride:updated` |
 | R16 arrive | Set `Ride.arrivedAt` once; no driver state change |
 | R7 start | `startedAt`; requires `arrivedAt`; no driver state change |
-| R8 complete | `actualDistance`, `actualDuration`, `finalFare`, `completedAt`; `Driver.totalRides += 1`; restore `IDLE`/`OFFLINE` presence; create `Payment` |
-| R9 cancel/release | `cancelledAt`/`cancellationReason` or re-dispatch; resolve open offer; release driver presence |
+| R8 complete | `actualDistance`, `actualDuration`, `finalFare`, `completedAt`; `Driver.totalRides += 1`; restore `IDLE`/`OFFLINE` status; create `Payment` |
+| R9 cancel/release | `cancelledAt`/`cancellationReason` or re-dispatch; resolve open offer; re-idle the driver |
 | R19 retry | Clear `dispatchExhaustedAt`; emit `ride:searching`; dispatch again |
 | R11 rating | Insert `ratings`; recompute `Driver.rating`; mirror `Ride.rating`/`feedback` |
 | V1/V3/V4 vehicle change | Reset or remove approval; force driver offline/unavailable |
@@ -2745,14 +2688,15 @@ the `ratings (rideId, riderId)` and `Payment.rideId` unique keys, and a
 bounding-box B-tree index on ride pickup coordinates. The driver offer
 migration (`20261105000000_add_driver_offers_and_arrival`) adds
 `Ride.arrivedAt`, `RideOffer`, `RideOfferResolution`, the
-`(rideId, driverId)` unique key, and the supporting indexes. The city dispatch
-migration (`20261112000000_add_city_dispatch`) enables PostGIS, adds the `City`
-table and seed polygons, `Driver.status`/`cityId`, `Ride.cityId`/
-`dispatchExhaustedAt`, the partial unique indexes, and supporting indexes.
+`(rideId, driverId)` unique key, and the supporting indexes. The simplify
+dispatch migration (`20261116000000_simplify_dispatch`) removes the `City`
+table and all `cityId` columns, adds `Driver.lastHeartbeatAt`, keeps the
+partial unique indexes, and changes the driver index to
+`(status, lastHeartbeatAt)`.
 
 The remaining gaps below are target-contract work, not current dispatch
-requirements. D6 and R18 still use a bounding-box prefilter; city dispatch
-itself uses the PostGIS city boundary and the Redis GEO index.
+requirements. D6 and R18 still use a bounding-box prefilter; dispatch itself
+uses the global Redis GEO index and a 3 km radius.
 
 | Change | Why | Endpoints | Priority |
 | --- | --- | --- | --- |
@@ -2799,7 +2743,7 @@ implementation. The current document makes the assumption noted in each row.
 | --- | --- | --- | --- |
 | Health | — | `GET /` | — |
 | User / auth | `User` | 7 — `/auth/*` | — |
-| Driver | `Driver`, `City` | 13 — D1–D13 | — |
+| Driver | `Driver` | 13 — D1–D13 | — |
 | Vehicle | `Vehicle` | 4 — V1–V4 | — |
 | Ride | `Ride`, `RideOffer` | 14 — R1–R4, R6–R9, R13, R15–R19 | 4 — R5, R10–R12 |
 | Payment | `Payment` | No | 7 — P1–P7 |
@@ -2836,7 +2780,7 @@ Loaded from `apps/api/.env` (see [`apps/api/.env.example`](../apps/api/.env.exam
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
 | `DATABASE_URL` | Yes | — | PostgreSQL + PostGIS connection string; the server must have the `postgis` extension enabled |
-| `REDIS_URL` | No | `redis://localhost:6379` | Redis connection string used by presence, dispatch, locks, and the Socket.IO adapter |
+| `REDIS_URL` | No | `redis://localhost:6379` | Redis connection string for the global driver GEO index and the Socket.IO adapter |
 | `JWT_SECRET` | Yes | — | Access-token signing secret |
 | `JWT_REFRESH_SECRET` | Yes | — | Refresh-token signing secret (must differ) |
 | `JWT_ACCESS_EXPIRES_IN` | No | `15m` | Access-token lifetime |
@@ -2875,9 +2819,9 @@ rows are live; the rest remain future settings):
 The default `ROUTING_BASE_URL` is the public OSRM demo service. Set a
 self-hosted or commercial OSRM endpoint for production use.
 
-Dispatch radius (3 km), candidate cap (25), offer TTL (15 s), status TTL (30 s),
-heartbeat interval (10 s), scheduler tick (1 s), presence sweep interval (10
-ticks), and lock TTL (5 s) are code constants in
+Dispatch radius (3 km), candidate cap (25), offer TTL (15 s), heartbeat
+freshness (30 s), heartbeat interval (10 s), scheduler tick (1 s), and heartbeat
+sweep interval (10 ticks) are code constants in
 [`apps/api/src/dispatch/dispatch.constants.ts`](../apps/api/src/dispatch/dispatch.constants.ts),
 not environment variables. `RIDE_SEARCH_RADIUS_KM` remains the default radius
 for the driver ride-request listing, not the dispatch offer rule.
@@ -2903,10 +2847,11 @@ for the driver ride-request listing, not the dispatch offer rule.
   ride status transitions.
 - **Some target-contract schema gaps remain.** The driver migration added ride
   completion/payment/currency fields, rating timestamps and uniqueness, payment
-  uniqueness, and a bounding-box ride index. The city dispatch migration adds
-  PostGIS, `City`, driver status/city, ride city/exhaustion, and partial unique
-  indexes. Refund amounts, vehicle rejection reasons, and cancellation metadata
-  are still missing. See [Required schema changes](#required-schema-changes).
+  uniqueness, and a bounding-box ride index. The simplify dispatch migration
+  removes `City`/`cityId`, adds `Driver.lastHeartbeatAt`, and keeps the partial
+  unique offer/ride indexes. Refund amounts, vehicle rejection reasons, and
+  cancellation metadata are still missing. See
+  [Required schema changes](#required-schema-changes).
 - **Duplicated rating fields.** `Ride` has denormalized `rating`/`feedback`
   columns while the `ratings` table stores the same information. The target
   contract treats `ratings` as authoritative and the ride columns as a cache.
@@ -2916,10 +2861,10 @@ for the driver ride-request listing, not the dispatch offer rule.
 - **Idempotency is not implemented.** There is no idempotency-key store for
   R2/P3. Realtime dispatch and ride updates use Socket.IO, but R10 live
   tracking/ETA remains planned; R17 and polling remain available.
-- **Redis is a required runtime dependency.** Presence, GEO dispatch, offer
-  keys, and locks live in Redis. Postgres remains authoritative, but a Redis
-  outage pauses new dispatch until Redis returns and the scheduler reconciles
-  presence.
+- **Redis is a required runtime dependency.** Redis stores the global driver GEO
+  index and backs the Socket.IO adapter. Postgres remains authoritative for
+  status, offers, and rides; a Redis outage pauses location-based matching until
+  Redis returns, and the scheduler rebuilds GEO membership from Postgres.
 - **Logout is not instantaneous for access tokens.** Only the refresh token is
   revoked; an access token remains valid until it expires.
 - **No rate limiting or CSRF protection** is configured. The refresh cookie is

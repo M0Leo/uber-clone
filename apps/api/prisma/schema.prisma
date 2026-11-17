@@ -68,18 +68,6 @@ model User {
   ratings  ratings[]
 }
 
-model City {
-  id        String   @id @default(uuid()) @db.Uuid
-  slug      String   @unique
-  name      String
-  boundary  Unsupported("geography(MultiPolygon, 4326)")
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  drivers Driver[]
-  rides   Ride[]
-}
-
 model Driver {
   id                 String       @id @default(uuid()) @db.Uuid
   userId             String       @unique @db.Uuid
@@ -91,18 +79,17 @@ model Driver {
   currentLatitude    Decimal?     @db.Decimal(10, 8)
   currentLongitude   Decimal?     @db.Decimal(11, 8)
   lastLocationUpdate DateTime?
+  lastHeartbeatAt    DateTime?
   status             DriverStatus @default(OFFLINE)
-  cityId             String?      @db.Uuid
 
   user     User        @relation(fields: [userId], references: [id])
-  city     City?       @relation(fields: [cityId], references: [id], onDelete: SetNull)
   rides    Ride[]
   offers   RideOffer[]
   payments Payment[]
   ratings  ratings[]
   vehicle  Vehicle?
 
-  @@index([status, cityId])
+  @@index([status, lastHeartbeatAt])
 }
 
 model Ride {
@@ -113,7 +100,6 @@ model Ride {
   paymentMethod PaymentMethod @default(CASH)
   currency      String        @default("EGP")
 
-  cityId             String?   @db.Uuid
   dispatchExhaustedAt DateTime?
 
   pickupLatitude  Decimal @db.Decimal(10, 8)
@@ -151,14 +137,12 @@ model Ride {
 
   rider    User        @relation(fields: [riderId], references: [id])
   driver   Driver?     @relation(fields: [driverId], references: [id])
-  city     City?       @relation(fields: [cityId], references: [id], onDelete: SetNull)
   offers   RideOffer[]
   payments Payment[]
   ratings  ratings[]
 
   @@index([status, pickupLatitude, pickupLongitude])
   @@index([driverId, status])
-  @@index([cityId, status])
 }
 
 model RideOffer {

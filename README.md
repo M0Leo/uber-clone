@@ -36,10 +36,10 @@ npm run dev        # builds shared, then runs shared (watch) + api + web
 already uses that port, change the compose port mapping and update
 `DATABASE_URL` to match.
 
-The city-dispatch migration enables PostGIS and seeds development service-area
-polygons for **Cairo** and **Alexandria**. Those polygons are examples, not
-production boundaries; replace them with real `City.boundary` values before
-deploying.
+The simplify-dispatch migration removes the `City`/service-area tables and
+`cityId` columns, and adds `Driver.lastHeartbeatAt`. Any valid pickup
+coordinate is accepted; dispatch uses Postgres for driver state and one global
+Redis GEO set for the 3 km search.
 
 ### Required environment
 
@@ -62,8 +62,8 @@ NODE_ENV="development"
 
 The API also reads the pricing, routing, and `RIDE_REQUEST_TTL_SECONDS`
 overrides documented in [`docs/API.md`](docs/API.md#configuration). Dispatch
-radius, offer/status TTLs, heartbeat interval, scheduler tick, and lock TTL are
-code constants in
+radius, offer TTL, heartbeat freshness/interval, and scheduler tick are code
+constants in
 [`apps/api/src/dispatch/dispatch.constants.ts`](apps/api/src/dispatch/dispatch.constants.ts).
 
 ### Build and test
@@ -75,61 +75,60 @@ npm run test -w api
 npm run test -w web
 ```
 
-## PostGIS city model
+## Dispatch model
 
-PostGIS is the source of truth for service areas. `City.boundary` is a
-`geography(MultiPolygon, 4326)` with a GiST index. `CityService.resolve` picks
-the smallest polygon containing a coordinate.
+Dispatch is not city-scoped. Any valid pickup coordinate is accepted; the only
+geographic rule is a **3 km** search around the pickup.
 
-- A ride is created only when its pickup is inside a city; otherwise the API
-  returns `422 CITY_NOT_SUPPORTED`.
-- A driver's `cityId` is derived from `PUT /drivers/me/location` (or coordinates
-  supplied with `PATCH /drivers/me/status`). Moving outside every polygon clears
-  `cityId` and takes the driver offline unless an active ride keeps them `BUSY`.
-- Dispatch never crosses city boundaries: candidates come from
-  `geo:<cityId>` and must be within **3 km** of pickup. The candidate cap is 25.
+- Postgres is the source of truth for driver status, heartbeat, rides, offers,
+  acceptance, and expiry.
+- Redis stores one global GEO set, `drivers:locations`, used for the 3 km
+  `GEOSEARCH`. It also backs the Socket.IO adapter.
+- A driver is available when `status = IDLE`, the vehicle is `APPROVED`,
+  `lastHeartbeatAt` is fresh, and the driver has no live offer.
+- Live offers are enforced by partial unique indexes: one active offer per
+  ride, one per driver, and one active ride per driver.
 - Drivers with any prior offer for the ride are excluded. Unrated drivers are
   eligible; vehicle-type filtering is not implemented.
 
-## Driver presence and dispatch
+## Driver status and heartbeat
 
-Persisted `Driver.status` is `OFFLINE | IDLE | BUSY`. `OFFERED` is Redis-only
-while the driver holds one active offer.
+Persisted `Driver.status` is `OFFLINE | IDLE | BUSY`. There is no `OFFERED`
+status: a driver stays `IDLE` while holding a 15-second offer, and becomes
+`BUSY` only on accept.
 
-| Status | Persisted | Redis | Eligible for dispatch |
+| Status | Persisted | In Redis GEO | Eligible for dispatch |
 | --- | --- | --- | --- |
-| `OFFLINE` | Yes | no status key | No |
-| `IDLE` | Yes | `IDLE` | Yes, within city + 3 km |
-| `OFFERED` | No | `OFFERED` + offer key | No |
-| `BUSY` | Yes | `BUSY` | No |
+| `OFFLINE` | Yes | No | No |
+| `IDLE` | Yes | Yes | Yes, within 3 km and without a live offer |
+| `BUSY` | Yes | No | No |
 
 Redis keys:
 
 | Key | TTL | Purpose |
 | --- | --- | --- |
-| `geo:<cityId>` | none | Driver GEO set |
-| `driver:<driverId>:status` | 30 s | `IDLE`/`OFFERED`/`BUSY` presence |
-| `driver:<driverId>:offer` | 15 s | Current ride offer |
-| `lock:driver:<driverId>` | 5 s | Per-driver claim/release/accept cleanup |
-| `lock:ride:<rideId>` | 5 s | Per-ride dispatch serialization |
+| `drivers:locations` | none | Global driver GEO set for 3 km search |
+| Socket.IO adapter keys | managed by Socket.IO | Cross-instance realtime rooms |
 
-Drivers send `POST /drivers/me/heartbeat` every **10 seconds**. The heartbeat
-refreshes the 30-second status TTL, but never overwrites `OFFERED` or `BUSY`
-with `IDLE`. `PUT /drivers/me/location` refreshes city/GEO membership; it is not
-a heartbeat.
+Drivers send `POST /drivers/me/heartbeat` every **10 seconds**. The scheduler
+marks a non-busy driver offline when `lastHeartbeatAt` is older than **30
+seconds**. `PUT /drivers/me/location` refreshes coordinates, the heartbeat, and
+the GEO entry; it is not a substitute for the heartbeat.
 
 The dispatcher offers **one driver at a time** for 15 seconds:
 
 1. `POST /rides` creates the ride and starts dispatch.
-2. The nearest eligible driver is claimed atomically with Lua:
-   `IDLE -> OFFERED`, offer key written, driver removed from GEO.
-3. The driver receives `ride:offer`, or polls `GET /drivers/me/offer`.
+2. Dispatch reads the nearest candidates from `drivers:locations` and filters
+   them in Postgres.
+3. It inserts a `RideOffer` for the first eligible driver and emits
+   `ride:offer`. A P2002 unique-offer race advances to the next candidate.
 4. Accept, reject, expiry, fare change, cancellation, or going offline resolves
    the offer. Reject/timeout advances to the next candidate.
 5. Exhausted candidates set `Ride.dispatchExhaustedAt`; the rider gets
    `ride:no-drivers` and can call `POST /rides/:rideId/retry-dispatch`.
-6. The scheduler runs about once per second, expires offers, repairs orphan
-   state, recovers `REQUESTED` rides, and reconciles presence every 10 ticks.
+6. The scheduler runs about once per second, expires offers, recovers
+   `REQUESTED` rides, and reconciles driver status/heartbeat with the GEO index
+   every 10 ticks.
 
 Postgres is authoritative. Accept uses one transaction that conditionally
 reserves the driver, ride, and offer. Partial unique indexes enforce one active
@@ -194,11 +193,10 @@ curl -s -X POST "$API/drivers/me/vehicle/dev-approve" \
 
 Save each driver's `Driver.id` from the profile response (`.id`).
 
-### 2. Put both drivers inside Cairo
+### 2. Put both drivers near a pickup
 
-The seeded development Cairo polygon covers longitude `30.70..31.90` and
-latitude `30.30..30.70`, so these sample points are deliberately not downtown
-Cairo coordinates.
+Any valid coordinate is accepted. Put both drivers near the pickup point, for
+example `30.499, 31.299` and `30.501, 31.301`.
 
 ```bash
 curl -s -X PUT "$API/dev/drivers/$DRIVER1_ID/location" -H "$CT" \
@@ -209,11 +207,11 @@ curl -s -X POST "$API/dev/drivers/$DRIVER1_ID/presence" -H "$CT" \
 ```
 
 Repeat for driver 2 at a different nearby point, for example
-`30.501, 31.301`. Each location response should include the Cairo `cityId`;
-the presence response contains only `driverId` and `status`.
+`30.501, 31.301`. The location response contains no city; the status
+response contains only `driverId` and `status`.
 
 Start heartbeats in two terminals (or a loop) because dev presence uses the
-normal 30-second TTL:
+normal 30-second freshness threshold:
 
 ```bash
 while sleep 10; do
@@ -283,41 +281,38 @@ The ride is `ACCEPTED` once, `dispatchState` is `null`, the winning driver is
 
 ### 5. No-driver and retry path
 
-Take both drivers outside the service area with the normal location endpoint,
-then stop their heartbeats or call the dev offline control:
+Take both drivers offline with the dev control, or stop their heartbeats:
 
 ```bash
-curl -s -X PUT "$API/drivers/me/location" -H "$CT" \
-  -H "Authorization: Bearer $DRIVER1_TOKEN" \
-  -d '{"latitude":0,"longitude":0}'
+curl -s -X POST "$API/dev/drivers/$DRIVER1_ID/presence" -H "$CT" \
+  -d '{"status":"OFFLINE"}'
 ```
 
-The driver gets `cityId = null` and goes `OFFLINE` (unless on an active ride).
 Create a new rider request. It should end with `dispatchState: "NO_DRIVERS"` and
 the rider UI should show “No drivers available” plus Retry. Call
 `POST /rides/$RIDE_ID/retry-dispatch`; it clears exhaustion and returns
-`dispatchState: "SEARCHING"`. Using only Redis cleanup is also valid locally:
+`dispatchState: "SEARCHING"`. Clearing the local GEO set is also valid:
 
 ```bash
 curl -s -X POST "$API/dev/dispatch/reset"
 ```
 
-### 6. Expiry, restart, and stale presence
+### 6. Expiry, restart, and stale heartbeat
 
 - Create an offer, restart the API before 15 seconds elapse, and confirm the
   scheduler expires it and offers the ride to the next candidate.
-- Stop one idle driver's heartbeat and wait longer than the 30-second TTL plus
-  the presence-sweep interval. `GET /drivers/me/offer` stays empty and that
-  driver is not matched.
-- Accept a ride, then let the status TTL expire without heartbeats. The presence
-  sweep must restore `BUSY`; the active ride must remain `ACCEPTED`/
+- Stop one idle driver's heartbeat and wait longer than the 30-second freshness
+  threshold plus the heartbeat-sweep interval. `GET /drivers/me/offer` stays
+  empty and that driver is not matched.
+- Accept a ride, then let the heartbeat go stale. The heartbeat sweep must keep
+  the active ride's driver `BUSY`; the ride must remain `ACCEPTED`/
   `IN_PROGRESS` and must not be cancelled or reassigned.
 
 ## Documentation
 
 - [API reference](docs/API.md) — implemented endpoints, the full planned API
-  contract, dispatch presence model, Redis TTLs, error codes, and Prisma data
-  model.
+  contract, the dispatch model, heartbeat freshness, error codes, and Prisma
+  data model.
 - [OpenAPI document](docs/openapi.yml) — OpenAPI 3.0 specification for the full
   API, including implemented and planned endpoints. Import it into Bruno,
   Postman, Insomnia, or Swagger UI.

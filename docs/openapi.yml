@@ -6,8 +6,8 @@ info:
     Complete API contract for the Uber Clone NestJS API.
 
     - **Implemented:** authentication, profile management, the driver workspace
-      (D1-D13), vehicle management (V1-V4), PostGIS service areas, Redis GEO
-      sequential dispatch, rider booking and history (R1-R4), the driver
+      (D1-D13), vehicle management (V1-V4), global Redis GEO sequential
+      dispatch, rider booking and history (R1-R4), the driver
       accept/arrive/start/complete lifecycle with cash settlement, rider
       live-location polling (R6-R9, R13, R15-R19), and the Socket.IO
       `/realtime` namespace with REST polling fallbacks.
@@ -401,11 +401,11 @@ paths:
       summary: Go online or offline (D4)
       description: |
         Toggles the driver's online/available state and optionally publishes
-        coordinates. Going online requires an `APPROVED` vehicle, a stored or
-        supplied location inside a PostGIS service area, and stores the
-        containing city. An active ride forces `BUSY`/unavailable. Going
-        offline forces `OFFLINE` and is rejected during an active ride. The
-        response includes the persisted `status`; `OFFERED` is Redis-only.
+        coordinates. Going online requires an `APPROVED` vehicle and a stored or
+        supplied coordinate; any valid coordinate is accepted. An active ride
+        forces `BUSY`/unavailable. Going offline forces `OFFLINE` and is rejected
+        during an active ride. The response includes the persisted `status`;
+        there is no `OFFERED` status.
       operationId: updateDriverStatus
       x-endpoint-id: D4
       x-implementation-status: implemented
@@ -433,8 +433,6 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/UnprocessableEntity'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -444,12 +442,11 @@ paths:
         - Drivers
       summary: Publish the driver's location (D5)
       description: |
-        Stores the driver's current position, updates the containing PostGIS
-        city, and moves an `IDLE` driver between Redis GEO indexes. Called
-        periodically while online; it does not replace the 10-second heartbeat
-        that refreshes the 30-second presence TTL. A coordinate outside every
-        seeded service area sets `cityId = null` and takes the driver offline
-        unless an active ride keeps them `BUSY`.
+        Stores the driver's current position, refreshes `lastHeartbeatAt`, and
+        updates the global `drivers:locations` Redis GEO index. An `IDLE`
+        driver is indexed; a `BUSY` or on-trip driver is removed. Called
+        periodically while online; it does not replace the 10-second heartbeat.
+        Any valid coordinate is accepted.
       operationId: updateDriverLocation
       x-endpoint-id: D5
       x-implementation-status: implemented
@@ -482,21 +479,20 @@ paths:
     post:
       tags:
         - Drivers
-      summary: Refresh driver presence (D12)
+      summary: Refresh driver heartbeat (D12)
       description: |
-        Refreshes the 30-second Redis status TTL without changing an active
-        `OFFERED` or `BUSY` state. The driver app sends this every 10 seconds
-        while online or on an active ride. An `OFFLINE` driver gets
-        `{ "status": "OFFLINE" }` and no presence is created. The Lua
-        heartbeat never overwrites `OFFERED`/`BUSY` with `IDLE`, and refreshes
-        GEO membership only for `IDLE`.
+        Updates `Driver.lastHeartbeatAt`. The driver app sends this every 10
+        seconds while online or on an active ride. An `OFFLINE` driver gets
+        `{ "status": "OFFLINE" }` and no heartbeat is written. An `IDLE`
+        driver is refreshed in the global GEO set; a `BUSY` driver is removed
+        from GEO.
       operationId: driverHeartbeat
       x-endpoint-id: D12
       x-implementation-status: implemented
       x-required-role: DRIVER
       responses:
         '200':
-          description: Current presence status.
+          description: Current driver status.
           content:
             application/json:
               schema:
@@ -952,13 +948,13 @@ paths:
         - Rides
       summary: Request a ride (R2)
       description: |
-        Creates a ride request in `REQUESTED` status. The pickup must lie inside
-        a PostGIS service area; the containing `City.id` is stored for dispatch.
-        A rider may have only one non-terminal ride. The server recalculates
-        distance, duration, and surge using the routing service. An optional
-        whole-EGP `fare` is validated and stored as the ride's `estimatedFare`;
-        without it the server estimate is stored. Stale requests expire lazily.
-        Initial Redis GEO dispatch starts after commit.
+        Creates a ride request in `REQUESTED` status. Any valid pickup
+        coordinate is accepted; there is no service-area check. A rider may
+        have only one non-terminal ride. The server recalculates distance,
+        duration, and surge using the routing service. An optional whole-EGP
+        `fare` is validated and stored as the ride's `estimatedFare`; without it
+        the server estimate is stored. Stale requests expire lazily. Initial
+        global Redis GEO dispatch starts after commit.
       operationId: createRide
       x-endpoint-id: R2
       x-implementation-status: implemented
@@ -993,8 +989,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/UnprocessableEntity'
         '500':
           $ref: '#/components/responses/InternalServerError'
     get:
@@ -1188,11 +1182,10 @@ paths:
       summary: Decline a ride offer (R15)
       description: |
         Stores a `REJECTED` or `EXPIRED` resolution for the caller's current
-        offer. Works while offline. Resolving the offer releases the driver's
-        Redis status/offer atomically, emits `offer:closed`, and lets dispatch
-        offer the ride to the next candidate. Already-resolved offers are a
-        no-op; the ride stays `REQUESTED`, and the same driver is excluded from
-        future offers for that ride.
+        offer. Works while offline. Resolving the offer emits `offer:closed`
+        and lets dispatch offer the ride to the next candidate. Already-resolved
+        offers are a no-op; the ride stays `REQUESTED`, and the same driver is
+        excluded from future offers for that ride.
       operationId: declineRideOffer
       x-endpoint-id: R15
       x-implementation-status: implemented
@@ -2531,12 +2524,6 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
-    UnprocessableEntity:
-      description: The supplied coordinate is outside every PostGIS service area.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
     InternalServerError:
       description: Unexpected server or database failure.
       content:
@@ -2641,7 +2628,7 @@ components:
 
     DriverStatus:
       type: string
-      description: Persisted driver status. Redis adds the transient `OFFERED` value.
+      description: Persisted driver status.
       enum:
         - OFFLINE
         - IDLE
@@ -2964,7 +2951,6 @@ components:
           enum:
             - OFFLINE
             - IDLE
-            - OFFERED
             - BUSY
           example: IDLE
 
@@ -4060,7 +4046,7 @@ components:
       description: |
         At least one field is required. Supplying coordinates requires both
         `latitude` and `longitude`. Going online needs a current or supplied
-        location inside a PostGIS service area and an approved vehicle.
+        coordinate and an approved vehicle. Any valid coordinate is accepted.
       properties:
         isOnline:
           type: boolean

@@ -1,24 +1,15 @@
 import { Injectable, NotFoundException } from "@nestjs/common";
-import { CityService } from "../cities/city.service";
 import { DomainException } from "../common/exceptions/domain.exception";
-import { driverOfferKey } from "../dispatch/dispatch.constants";
-import { PresenceService } from "../dispatch/presence.service";
+import { DRIVER_LOCATION_KEY } from "../dispatch/dispatch.constants";
+import { DriverLocationService } from "../dispatch/driver-location.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { RedisService } from "../redis/redis.service";
-
-const RESET_SCAN_COUNT = 100;
-const RESET_KEY_PATTERNS = [
-  "geo:*",
-  "driver:*:status",
-  "driver:*:offer",
-] as const;
 
 @Injectable()
 export class DevDispatchService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly cities: CityService,
-    private readonly presence: PresenceService,
+    private readonly locations: DriverLocationService,
     private readonly redis: RedisService,
   ) {}
 
@@ -28,39 +19,34 @@ export class DevDispatchService {
     longitude: number,
   ): Promise<{
     driverId: string;
-    cityId: string;
     latitude: number;
     longitude: number;
   }> {
     const driver = await this.prisma.driver.findUnique({
       where: { id: driverId },
-      select: { id: true, status: true, cityId: true },
+      select: { id: true, status: true },
     });
     if (!driver) {
       throw new NotFoundException("Driver not found");
     }
 
-    const city = await this.cities.require(latitude, longitude);
-
     await this.prisma.driver.update({
       where: { id: driver.id },
       data: {
-        cityId: city.id,
         currentLatitude: latitude,
         currentLongitude: longitude,
         lastLocationUpdate: new Date(),
+        lastHeartbeatAt: new Date(),
       },
     });
 
-    if (driver.cityId && driver.cityId !== city.id) {
-      await this.presence.removeFromGeo(driver.cityId, driver.id);
-    }
-
     if (driver.status === "IDLE") {
-      await this.presence.addToGeo(city.id, driver.id, latitude, longitude);
+      await this.locations.upsert(driver.id, latitude, longitude);
+    } else {
+      await this.locations.remove(driver.id);
     }
 
-    return { driverId: driver.id, cityId: city.id, latitude, longitude };
+    return { driverId: driver.id, latitude, longitude };
   }
 
   async setPresence(
@@ -70,7 +56,6 @@ export class DevDispatchService {
     const driver = await this.prisma.driver.findUnique({
       where: { id: driverId },
       select: {
-        cityId: true,
         currentLatitude: true,
         currentLongitude: true,
       },
@@ -82,11 +67,7 @@ export class DevDispatchService {
     if (status === "IDLE") {
       const latitude = driver.currentLatitude?.toNumber();
       const longitude = driver.currentLongitude?.toNumber();
-      if (
-        !driver.cityId ||
-        latitude === undefined ||
-        longitude === undefined
-      ) {
+      if (latitude === undefined || longitude === undefined) {
         throw new DomainException(
           409,
           "DRIVER_LOCATION_REQUIRED",
@@ -96,51 +77,34 @@ export class DevDispatchService {
 
       await this.prisma.driver.update({
         where: { id: driverId },
-        data: { status: "IDLE", isOnline: true, isAvailable: true },
+        data: {
+          status: "IDLE",
+          isOnline: true,
+          isAvailable: true,
+          lastHeartbeatAt: new Date(),
+        },
       });
-      await this.presence.setIdle(
-        driverId,
-        driver.cityId,
-        latitude,
-        longitude,
-      );
+      await this.locations.upsert(driverId, latitude, longitude);
 
       return { driverId, status };
     }
 
     await this.prisma.driver.update({
       where: { id: driverId },
-      data: { status: "OFFLINE", isOnline: false, isAvailable: false },
+      data: {
+        status: "OFFLINE",
+        isOnline: false,
+        isAvailable: false,
+        lastHeartbeatAt: new Date(),
+      },
     });
-    await Promise.all([
-      this.presence.setOffline(driverId, driver.cityId),
-      this.redis.client.del(driverOfferKey(driverId)),
-    ]);
+    await this.locations.remove(driverId);
 
     return { driverId, status };
   }
 
   async reset(): Promise<{ deleted: number }> {
-    let deleted = 0;
-
-    for (const pattern of RESET_KEY_PATTERNS) {
-      let cursor = "0";
-      do {
-        const [nextCursor, keys] = await this.redis.client.scan(
-          cursor,
-          "MATCH",
-          pattern,
-          "COUNT",
-          RESET_SCAN_COUNT,
-        );
-        cursor = nextCursor;
-
-        if (keys.length > 0) {
-          await this.redis.client.del(...keys);
-          deleted += keys.length;
-        }
-      } while (cursor !== "0");
-    }
+    const deleted = await this.redis.client.del(DRIVER_LOCATION_KEY);
 
     return { deleted };
   }
