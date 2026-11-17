@@ -21,6 +21,7 @@ import {
   createRideSchema,
   declineRideOfferSchema,
   estimateRideSchema,
+  rateRideSchema,
   rideHistoryQuerySchema,
   updateRideFareSchema,
   type AcceptRideInput,
@@ -28,6 +29,7 @@ import {
   type CreateRideInput,
   type DeclineRideOfferInput,
   type EstimateRideInput,
+  type RateRideInput,
   type RideHistoryQuery,
   type UpdateRideFareInput,
 } from "./dto/ride.schemas";
@@ -39,7 +41,7 @@ import type {
   NearbyDriversResponse,
   RideCompletionResponse,
 } from "./rides.types";
-import type { Paginated, Ride } from "../drivers/drivers.types";
+import type { Paginated, Rating, Ride } from "../drivers/drivers.types";
 
 @Controller("rides")
 export class RidesController {
@@ -85,6 +87,25 @@ export class RidesController {
     @Param("rideId", new ParseUUIDPipe()) rideId: string,
   ): Promise<Ride> {
     return this.ridesService.getRide(user, rideId);
+  }
+
+  @Post(":rideId/rating")
+  @HttpCode(HttpStatus.CREATED)
+  @Roles("RIDER")
+  rateRide(
+    @CurrentUser() user: AuthUser,
+    @Param("rideId", new ParseUUIDPipe()) rideId: string,
+    @Body(new ZodValidationPipe(rateRideSchema)) dto: RateRideInput,
+  ): Promise<Rating> {
+    return this.ridesService.rateRide(user.id, rideId, dto);
+  }
+
+  @Get(":rideId/rating")
+  getRideRating(
+    @CurrentUser() user: AuthUser,
+    @Param("rideId", new ParseUUIDPipe()) rideId: string,
+  ): Promise<Rating> {
+    return this.ridesService.getRideRating(user, rideId);
   }
 
   @Get(":rideId/driver-location")

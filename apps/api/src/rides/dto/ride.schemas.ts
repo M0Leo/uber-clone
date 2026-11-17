@@ -59,6 +59,11 @@ export const declineRideOfferSchema = z.object({
   reason: z.enum(["REJECTED", "EXPIRED"]),
 });
 
+export const rateRideSchema = z.object({
+  rating: z.number().int().min(1).max(5),
+  feedback: z.string().trim().max(1_000).optional(),
+});
+
 const isoDateTime = z.iso.datetime({ offset: true });
 
 export const rideHistoryQuerySchema = z.object({
@@ -84,4 +89,5 @@ export type AcceptRideInput = z.infer<typeof acceptRideSchema>;
 export type UpdateRideFareInput = z.infer<typeof updateRideFareSchema>;
 export type CompleteRideInput = z.infer<typeof completeRideSchema>;
 export type DeclineRideOfferInput = z.infer<typeof declineRideOfferSchema>;
+export type RateRideInput = z.infer<typeof rateRideSchema>;
 export type RideHistoryQuery = z.infer<typeof rideHistoryQuerySchema>;

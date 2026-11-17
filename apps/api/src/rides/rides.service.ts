@@ -11,7 +11,7 @@ import {
   driverRideInclude,
   type DriverRideRow,
 } from "../drivers/driver.select";
-import type { Paginated, Ride } from "../drivers/drivers.types";
+import type { Paginated, Rating, Ride } from "../drivers/drivers.types";
 import { Prisma } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { RealtimeGateway } from "../realtime/realtime.gateway";
@@ -20,6 +20,7 @@ import type {
   CreateRideInput,
   DeclineRideOfferInput,
   EstimateRideInput,
+  RateRideInput,
   RideHistoryQuery,
   UpdateRideFareInput,
 } from "./dto/ride.schemas";
@@ -1040,6 +1041,98 @@ export class RidesService {
     return mapRide(ride);
   }
 
+  async rateRide(
+    userId: string,
+    rideId: string,
+    dto: RateRideInput,
+  ): Promise<Rating> {
+    try {
+      const rating = await this.prisma.$transaction(async (tx) => {
+        const ride = await tx.ride.findFirst({
+          where: { id: rideId, riderId: userId },
+          select: { id: true, status: true, driverId: true },
+        });
+
+        if (!ride) {
+          throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+        }
+
+        if (ride.status !== "COMPLETED" || !ride.driverId) {
+          throw new DomainException(
+            409,
+            "INVALID_RIDE_STATUS",
+            "This ride cannot be rated",
+          );
+        }
+
+        const feedback = dto.feedback?.trim() || null;
+        const created = await tx.ratings.create({
+          data: {
+            rideId: ride.id,
+            riderId: userId,
+            driverId: ride.driverId,
+            rating: dto.rating,
+            feedback,
+          },
+        });
+
+        const average = await tx.ratings.aggregate({
+          where: { driverId: ride.driverId },
+          _avg: { rating: true },
+        });
+
+        await tx.driver.update({
+          where: { id: ride.driverId },
+          data: {
+            rating: average._avg.rating ?? new Prisma.Decimal(0),
+          },
+        });
+
+        await tx.ride.update({
+          where: { id: ride.id },
+          data: { rating: dto.rating, feedback },
+        });
+
+        return created;
+      });
+
+      return mapRating(rating);
+    } catch (error) {
+      if (isUniqueConstraintError(error)) {
+        throw new DomainException(
+          409,
+          "DUPLICATE_RATING",
+          "This ride has already been rated",
+        );
+      }
+
+      throw error;
+    }
+  }
+
+  async getRideRating(user: AuthUser, rideId: string): Promise<Rating> {
+    const where: Prisma.ratingsWhereInput =
+      user.role === "ADMIN"
+        ? { rideId }
+        : {
+            rideId,
+            ride: {
+              OR: [
+                { riderId: user.id },
+                { driver: { userId: user.id } },
+              ],
+            },
+          };
+
+    const rating = await this.prisma.ratings.findFirst({ where });
+
+    if (!rating) {
+      throw new DomainException(404, "RATING_NOT_FOUND", "Rating not found");
+    }
+
+    return mapRating(rating);
+  }
+
   async getDriverLocation(
     userId: string,
     rideId: string,
@@ -1238,4 +1331,35 @@ export class RidesService {
 
     return Number.isFinite(value) && value >= 0 ? value : 300;
   }
+}
+
+type RatingRow = {
+  id: string;
+  rideId: string;
+  riderId: string;
+  driverId: string;
+  rating: Prisma.Decimal;
+  feedback: string | null;
+  createdAt: Date;
+};
+
+function mapRating(rating: RatingRow): Rating {
+  return {
+    id: rating.id,
+    rideId: rating.rideId,
+    riderId: rating.riderId,
+    driverId: rating.driverId,
+    rating: rating.rating.toFixed(2),
+    feedback: rating.feedback,
+    createdAt: rating.createdAt.toISOString(),
+  };
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "P2002"
+  );
 }

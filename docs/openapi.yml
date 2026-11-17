@@ -7,12 +7,12 @@ info:
 
     - **Implemented:** authentication, profile management, the driver workspace
       (D1-D13), vehicle management (V1-V4), global Redis GEO sequential
-      dispatch, rider booking, details, and history (R1-R5), the driver
-      accept/arrive/start/complete lifecycle with cash settlement, rider
-      live-location polling (R6-R9, R13, R15-R19), and the Socket.IO
+      dispatch, rider booking, details, history, and ratings (R1-R5, R11-R12),
+      the driver accept/arrive/start/complete lifecycle with cash settlement,
+      rider live-location polling (R6-R9, R13, R15-R19), and the Socket.IO
       `/realtime` namespace with REST polling fallbacks.
-    - **Planned:** ETA tracking and ratings (R10-R12),
-      card payments (P1-P7), and administration (AD1-AD16).
+    - **Planned:** ETA tracking (R10), card payments (P1-P7), and
+      administration (AD1-AD16).
 
     Operations are marked with `x-implementation-status` and, where applicable,
     `x-endpoint-id` from `docs/API.md`. All protected operations use
@@ -1508,7 +1508,7 @@ paths:
         The rating is immutable and recomputes the driver's aggregate rating.
       operationId: rateRide
       x-endpoint-id: R11
-      x-implementation-status: planned
+      x-implementation-status: implemented
       x-required-role: RIDER
       parameters:
         - $ref: '#/components/parameters/RideId'
@@ -1543,7 +1543,7 @@ paths:
       summary: Get the ride rating (R12)
       operationId: getRideRating
       x-endpoint-id: R12
-      x-implementation-status: planned
+      x-implementation-status: implemented
       x-required-role: Participant or ADMIN
       parameters:
         - $ref: '#/components/parameters/RideId'

@@ -32,12 +32,37 @@ jest.mock("../../src/drivers/driver.mapper", () => ({
 
 const money = (value: string) => new Prisma.Decimal(value);
 
+function ratingRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "rating-1",
+    rideId: "ride-1",
+    riderId: "rider-1",
+    driverId: "driver-1",
+    rating: money("5.00"),
+    feedback: "Great trip",
+    createdAt: new Date("2026-11-17T10:00:00.000Z"),
+    ...overrides,
+  };
+}
+
+async function expectDomainError(
+  promise: Promise<unknown>,
+  statusCode: number,
+  code: string,
+  message: string,
+): Promise<void> {
+  await expect(promise).rejects.toMatchObject({
+    response: expect.objectContaining({ statusCode, code, message }),
+  });
+}
+
 function createService() {
   const tx = {
     $executeRaw: jest.fn().mockResolvedValue(0),
     ride: {
       findFirst: jest.fn(),
       create: jest.fn(),
+      update: jest.fn().mockResolvedValue({}),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       findUnique: jest.fn(),
       findUniqueOrThrow: jest.fn(),
@@ -55,6 +80,10 @@ function createService() {
     payment: {
       create: jest.fn(),
     },
+    ratings: {
+      create: jest.fn(),
+      aggregate: jest.fn(),
+    },
   };
   const prisma = {
     $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) =>
@@ -68,6 +97,9 @@ function createService() {
     driver: {
       findUnique: jest.fn(),
       findMany: jest.fn().mockResolvedValue([]),
+    },
+    ratings: {
+      findFirst: jest.fn(),
     },
   };
   const config = { get: jest.fn() };
@@ -370,5 +402,204 @@ describe("RidesService", () => {
         "ride-1",
       ),
     ).rejects.toThrow("Ride not found");
+  });
+
+  it("creates a completed-ride rating and refreshes the driver average", async () => {
+    const { service, tx } = createService();
+    tx.ride.findFirst.mockResolvedValue({
+      id: "ride-1",
+      status: "COMPLETED",
+      driverId: "driver-1",
+    });
+    tx.ratings.create.mockResolvedValue(ratingRow());
+    tx.ratings.aggregate.mockResolvedValue({
+      _avg: { rating: money("4.75") },
+    });
+
+    const result = await service.rateRide("rider-1", "ride-1", {
+      rating: 5,
+      feedback: "  Great trip  ",
+    });
+
+    expect(tx.ratings.create).toHaveBeenCalledWith({
+      data: {
+        rideId: "ride-1",
+        riderId: "rider-1",
+        driverId: "driver-1",
+        rating: 5,
+        feedback: "Great trip",
+      },
+    });
+    expect(tx.ratings.aggregate).toHaveBeenCalledWith({
+      where: { driverId: "driver-1" },
+      _avg: { rating: true },
+    });
+    const driverUpdate = tx.driver.update.mock.calls[0][0] as {
+      where: { id: string };
+      data: { rating: Prisma.Decimal };
+    };
+    expect(driverUpdate.where).toEqual({ id: "driver-1" });
+    expect(driverUpdate.data.rating.toFixed(2)).toBe("4.75");
+    expect(tx.ride.update).toHaveBeenCalledWith({
+      where: { id: "ride-1" },
+      data: { rating: 5, feedback: "Great trip" },
+    });
+    expect(result).toEqual({
+      id: "rating-1",
+      rideId: "ride-1",
+      riderId: "rider-1",
+      driverId: "driver-1",
+      rating: "5.00",
+      feedback: "Great trip",
+      createdAt: "2026-11-17T10:00:00.000Z",
+    });
+  });
+
+  it("stores null feedback when the rider omits it", async () => {
+    const { service, tx } = createService();
+    tx.ride.findFirst.mockResolvedValue({
+      id: "ride-1",
+      status: "COMPLETED",
+      driverId: "driver-1",
+    });
+    tx.ratings.create.mockResolvedValue(
+      ratingRow({ feedback: null }),
+    );
+    tx.ratings.aggregate.mockResolvedValue({
+      _avg: { rating: money("5.00") },
+    });
+
+    await service.rateRide("rider-1", "ride-1", { rating: 5 });
+
+    expect(tx.ratings.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ feedback: null }),
+    });
+    expect(tx.ride.update).toHaveBeenCalledWith({
+      where: { id: "ride-1" },
+      data: { rating: 5, feedback: null },
+    });
+  });
+
+  it("rejects a rating for a ride the rider does not own", async () => {
+    const { service, tx } = createService();
+    tx.ride.findFirst.mockResolvedValue(null);
+
+    await expectDomainError(
+      service.rateRide("rider-2", "ride-1", { rating: 5 }),
+      404,
+      "RIDE_NOT_FOUND",
+      "Ride not found",
+    );
+    expect(tx.ratings.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects a rating for a ride that is not completed", async () => {
+    const { service, tx } = createService();
+    tx.ride.findFirst.mockResolvedValue({
+      id: "ride-1",
+      status: "IN_PROGRESS",
+      driverId: "driver-1",
+    });
+
+    await expectDomainError(
+      service.rateRide("rider-1", "ride-1", { rating: 5 }),
+      409,
+      "INVALID_RIDE_STATUS",
+      "This ride cannot be rated",
+    );
+    expect(tx.ratings.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects a duplicate rating without changing the driver average", async () => {
+    const { service, tx } = createService();
+    tx.ride.findFirst.mockResolvedValue({
+      id: "ride-1",
+      status: "COMPLETED",
+      driverId: "driver-1",
+    });
+    tx.ratings.create.mockRejectedValue({ code: "P2002" });
+
+    await expectDomainError(
+      service.rateRide("rider-1", "ride-1", { rating: 4 }),
+      409,
+      "DUPLICATE_RATING",
+      "This ride has already been rated",
+    );
+    expect(tx.ratings.aggregate).not.toHaveBeenCalled();
+    expect(tx.driver.update).not.toHaveBeenCalled();
+    expect(tx.ride.update).not.toHaveBeenCalled();
+  });
+
+  it("returns a ride rating to the rider, assigned driver, or admin", async () => {
+    const { service, prisma } = createService();
+    prisma.ratings.findFirst.mockResolvedValue(ratingRow());
+
+    await expect(
+      service.getRideRating(
+        { id: "rider-1", email: "rider@example.com", role: "RIDER" },
+        "ride-1",
+      ),
+    ).resolves.toEqual({
+      id: "rating-1",
+      rideId: "ride-1",
+      riderId: "rider-1",
+      driverId: "driver-1",
+      rating: "5.00",
+      feedback: "Great trip",
+      createdAt: "2026-11-17T10:00:00.000Z",
+    });
+    await expect(
+      service.getRideRating(
+        { id: "driver-user-1", email: "driver@example.com", role: "DRIVER" },
+        "ride-1",
+      ),
+    ).resolves.toEqual(expect.objectContaining({ id: "rating-1" }));
+    await expect(
+      service.getRideRating(
+        { id: "admin-1", email: "admin@example.com", role: "ADMIN" },
+        "ride-1",
+      ),
+    ).resolves.toEqual(expect.objectContaining({ id: "rating-1" }));
+
+    expect(prisma.ratings.findFirst).toHaveBeenNthCalledWith(1, {
+      where: {
+        rideId: "ride-1",
+        ride: {
+          OR: [
+            { riderId: "rider-1" },
+            { driver: { userId: "rider-1" } },
+          ],
+        },
+      },
+    });
+    expect(prisma.ratings.findFirst).toHaveBeenNthCalledWith(2, {
+      where: {
+        rideId: "ride-1",
+        ride: {
+          OR: [
+            { riderId: "driver-user-1" },
+            { driver: { userId: "driver-user-1" } },
+          ],
+        },
+      },
+    });
+    expect(prisma.ratings.findFirst).toHaveBeenNthCalledWith(3, {
+      where: { rideId: "ride-1" },
+    });
+  });
+
+  it("returns not found when a ride has not been rated", async () => {
+    const { service, prisma } = createService();
+    prisma.ratings.findFirst.mockResolvedValue(null);
+
+    await expectDomainError(
+      service.getRideRating(
+        { id: "rider-1", email: "rider@example.com", role: "RIDER" },
+        "ride-1",
+      ),
+      404,
+      "RATING_NOT_FOUND",
+      "Rating not found",
+    );
   });
 });

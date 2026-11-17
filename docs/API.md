@@ -11,10 +11,10 @@ It has two parts:
   ride history,
   Redis GEO sequential dispatch, the driver accept/arrive/start/complete
   lifecycle, cash settlement on completion, rider polling of the assigned
-  driver's live location, nearby-driver visibility while matching, and the
-  Socket.IO realtime contract.
-- **Planned** — ride details and tracking, card payment processing, ratings, and
-  administration. These endpoints are the implementation backlog.
+  driver's live location, nearby-driver visibility while matching, ride
+  ratings, and the Socket.IO realtime contract.
+- **Planned** — ride tracking/ETA, card payment processing, and administration.
+  These endpoints are the implementation backlog.
 
 Each endpoint lists its role, request/response contract, state transitions, and
 any Prisma fields it needs. Schema gaps are collected in
@@ -179,6 +179,9 @@ details:
 | `POST` | `/rides` | `RIDER` | Request a ride |
 | `GET` | `/rides` | `RIDER` | Paginated rider ride history |
 | `GET` | `/rides/active` | `RIDER`/`DRIVER` | Get the current active ride |
+| `GET` | `/rides/:rideId` | Bearer | Get ride details as a participant or admin |
+| `POST` | `/rides/:rideId/rating` | `RIDER` | Rate the driver after completion |
+| `GET` | `/rides/:rideId/rating` | Bearer | Get the ride rating as a participant or admin |
 | `PATCH` | `/rides/:rideId/fare` | `RIDER` | Update the offered fare while searching |
 | `POST` | `/rides/:rideId/cancel` | `RIDER` | Cancel an unstarted ride |
 | `POST` | `/rides/:rideId/retry-dispatch` | `RIDER` | Clear no-driver exhaustion and search again |
@@ -1208,6 +1211,8 @@ type Rating = {
 | R7 | `POST` | `/rides/:rideId/start` | `DRIVER` | Start the trip |
 | R8 | `POST` | `/rides/:rideId/complete` | `DRIVER` | Complete the trip and settle payment |
 | R9 | `POST` | `/rides/:rideId/cancel` | `RIDER` | Cancel an unstarted ride |
+| R11 | `POST` | `/rides/:rideId/rating` | `RIDER` | Rate the driver |
+| R12 | `GET` | `/rides/:rideId/rating` | Participant | Get the ride rating |
 | R13 | `PATCH` | `/rides/:rideId/fare` | `RIDER` | Update the offered fare |
 | R15 | `POST` | `/rides/:rideId/decline` | `DRIVER` | Decline or expire the current ride offer |
 | R19 | `POST` | `/rides/:rideId/retry-dispatch` | `RIDER` | Clear no-driver exhaustion and search again |
@@ -1220,8 +1225,6 @@ type Rating = {
 | ID | Method | Path | Role | Purpose |
 | --- | --- | --- | --- | --- |
 | R10 | `GET` | `/rides/:rideId/tracking` | Participant | Driver location and ETA |
-| R11 | `POST` | `/rides/:rideId/rating` | `RIDER` | Rate the driver |
-| R12 | `GET` | `/rides/:rideId/rating` | Participant | Get the ride rating |
 | P1 | `GET` | `/payments` | Auth | Role-scoped payment history |
 | P2 | `GET` | `/payments/:paymentId` | Participant | Payment details |
 | P3 | `POST` | `/rides/:rideId/payment-intent` | `RIDER` | Create/reuse a Stripe PaymentIntent |
@@ -1247,7 +1250,7 @@ type Rating = {
 | AD16 | `GET` | `/admin/stats/revenue` | `ADMIN` | Revenue time series |
 
 
-**27 planned endpoints** across rides, payments, ratings, and admin.
+**24 planned endpoints** across rides, payments, and admin.
 
 ---
 
@@ -2157,7 +2160,7 @@ driver has not published a location yet.
 
 #### R11 — `POST /rides/:rideId/rating`
 
-**Role:** Rider owner · **Status:** Planned
+**Role:** Rider owner · **Status:** Implemented
 
 Rate the driver after completion.
 
@@ -2178,15 +2181,20 @@ Rate the driver after completion.
 
 **Response — `201 Created`** — `Rating`.
 
+**Errors:** `404 RIDE_NOT_FOUND` when the ride is missing or not owned by the
+caller; `409 INVALID_RIDE_STATUS` when the ride is not `COMPLETED`;
+`409 DUPLICATE_RATING` when the rider has already rated the ride.
+
 ---
 
 #### R12 — `GET /rides/:rideId/rating`
 
-**Role:** Participant or `ADMIN` · **Status:** Planned
+**Role:** Participant or `ADMIN` · **Status:** Implemented
 
 **Response — `200 OK`** — `Rating`.
 
-**Errors:** `404` when the ride has not been rated.
+**Errors:** `404 RATING_NOT_FOUND` when the ride has not been rated or is not
+visible to the caller.
 
 ---
 
@@ -2746,12 +2754,12 @@ implementation. The current document makes the assumption noted in each row.
 | User / auth | `User` | 7 — `/auth/*` | — |
 | Driver | `Driver` | 13 — D1–D13 | — |
 | Vehicle | `Vehicle` | 4 — V1–V4 | — |
-| Ride | `Ride`, `RideOffer` | 15 — R1–R9, R13, R15–R19 | 3 — R10–R12 |
+| Ride | `Ride`, `RideOffer` | 17 — R1–R9, R11–R13, R15–R19 | 1 — R10 |
 | Payment | `Payment` | No | 7 — P1–P7 |
-| Rating | `ratings` | D9, D11 | R11, R12 |
+| Rating | `ratings` | D9, D11, R11, R12 | — |
 | Admin | all | No | 16 — AD1–AD16 |
 
-**40 endpoints are implemented and 26 are planned.** The non-production `/dev/*`
+**42 endpoints are implemented and 24 are planned.** The non-production `/dev/*`
 controls described in [Dispatch and presence](#dispatch-and-presence) are not
 counted in the stable contract.
 
