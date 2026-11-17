@@ -290,6 +290,26 @@ describe("RidesService", () => {
     expect(locations.remove).not.toHaveBeenCalled();
   });
 
+  it("keeps a deferred requested ride in SEARCHING state", async () => {
+    const { service, prisma } = createService();
+    const ride = {
+      id: "ride-1",
+      riderId: "rider-1",
+      status: "REQUESTED",
+      driverId: null,
+      dispatchExhaustedAt: new Date("2026-11-16T10:00:00.000Z"),
+    };
+    prisma.ride.findFirst.mockResolvedValue(ride);
+
+    const result = await service.getActiveRide({
+      id: "rider-1",
+      email: "rider@example.com",
+      role: "RIDER",
+    });
+
+    expect(result.dispatchState).toBe("SEARCHING");
+  });
+
   it("completes an in-progress ride and re-adds the online driver to GEO", async () => {
     const { service, tx, locations } = createService();
     tx.driver.findUnique.mockResolvedValue({

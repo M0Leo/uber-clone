@@ -1050,9 +1050,10 @@ paths:
         For a rider, a ride completed within the last 60 seconds is also returned
         so the app can show the completed state and final fare. A driver without
         a driver profile gets `{ "ride": null, "dispatchState": null }`.
-        `dispatchState` is `SEARCHING` for a `REQUESTED` ride that can still
-        reach candidates, `NO_DRIVERS` when `Ride.dispatchExhaustedAt` is set,
-        and `null` for non-requested rides.
+        `dispatchState` is `SEARCHING` for every `REQUESTED` ride, including
+        automatic retry intervals, and `null` for non-requested rides.
+        `Ride.dispatchExhaustedAt` is an internal retry timestamp and is never
+        exposed as a rider-facing state.
       operationId: getActiveRide
       x-endpoint-id: R3
       x-implementation-status: implemented
@@ -1075,14 +1076,14 @@ paths:
     post:
       tags:
         - Rides
-      summary: Retry dispatch after no drivers (R19)
+      summary: Force a dispatch attempt (R19)
       description: |
-        Clears `Ride.dispatchExhaustedAt` for the caller's `REQUESTED` ride,
-        emits `ride:searching`, excludes drivers already offered this ride, and
-        starts dispatch again immediately. This is the Retry action shown when
-        `GET /rides/active` returns `dispatchState: "NO_DRIVERS"`. If no
-        candidates remain, the ride becomes exhausted again and the rider
-        receives `ride:no-drivers`.
+        Clears `Ride.dispatchExhaustedAt` for the caller's `REQUESTED` ride and
+        starts dispatch immediately. Retained for API compatibility; the rider
+        UI no longer needs it because search retries automatically. Emits
+        `ride:searching`. Resolved offers follow the normal re-offer rules
+        (60-second cooldown or a higher fare). If no candidate is available,
+        dispatch is deferred again; no `ride:no-drivers` event is emitted.
       operationId: retryRideDispatch
       x-endpoint-id: R19
       x-implementation-status: implemented
@@ -2639,10 +2640,8 @@ components:
       nullable: true
       enum:
         - SEARCHING
-        - NO_DRIVERS
       description: |
-        `SEARCHING` for a `REQUESTED` ride with candidates, `NO_DRIVERS` when
-        exhaustion is set, `null` for non-requested rides.
+        `SEARCHING` for every `REQUESTED` ride, `null` for non-requested rides.
 
     PaymentMethod:
       type: string

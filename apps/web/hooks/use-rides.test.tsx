@@ -8,7 +8,6 @@ import { useAuthStore } from "@/stores/auth-store"
 import {
   rideKeys,
   useNearbyDrivers,
-  useRetryDispatch,
   useRideHistory,
   useRiderDriverLocation,
 } from "./use-rides"
@@ -18,14 +17,12 @@ vi.mock("@/lib/rides-api", () => ({
     driverLocation: vi.fn(),
     history: vi.fn(),
     nearbyDrivers: vi.fn(),
-    retryDispatch: vi.fn(),
   },
 }))
 
 const driverLocationMock = vi.mocked(ridesApi.driverLocation)
 const historyMock = vi.mocked(ridesApi.history)
 const nearbyDriversMock = vi.mocked(ridesApi.nearbyDrivers)
-const retryDispatchMock = vi.mocked(ridesApi.retryDispatch)
 const locationResponse = {
   location: {
     latitude: 30.011,
@@ -80,8 +77,6 @@ beforeEach(() => {
   historyMock.mockResolvedValue(historyResponse as never)
   nearbyDriversMock.mockReset()
   nearbyDriversMock.mockResolvedValue(nearbyDriversResponse)
-  retryDispatchMock.mockReset()
-  retryDispatchMock.mockResolvedValue({ ride: ride("REQUESTED"), dispatchState: "SEARCHING" })
   useAuthStore.setState({
     accessToken: "token",
     user: {
@@ -227,54 +222,5 @@ describe("useNearbyDrivers", () => {
 
     await waitFor(() => expect(result.current.data).toEqual({ drivers: [] }))
     expect(nearbyDriversMock).not.toHaveBeenCalled()
-  })
-})
-
-describe("useRetryDispatch", () => {
-  it("calls ridesApi.retryDispatch with the ride id and token", async () => {
-    const client = createClient()
-    const { result } = renderHook(() => useRetryDispatch(), {
-      wrapper: wrapper(client),
-    })
-
-    result.current.mutate("ride-1")
-
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(retryDispatchMock).toHaveBeenCalledWith("ride-1", "token")
-  })
-
-  it("writes the returned response into the active ride cache and invalidates rides", async () => {
-    const client = createClient()
-    const response = {
-      ride: ride("REQUESTED"),
-      dispatchState: "NO_DRIVERS" as const,
-    }
-    retryDispatchMock.mockResolvedValue(response)
-    const invalidateSpy = vi.spyOn(client, "invalidateQueries")
-    const { result } = renderHook(() => useRetryDispatch(), {
-      wrapper: wrapper(client),
-    })
-
-    result.current.mutate("ride-1")
-
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(client.getQueryData(rideKeys.active("rider-1"))).toEqual(response)
-    expect(invalidateSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ queryKey: rideKeys.all })
-    )
-  })
-
-  it("throws without an authenticated rider", async () => {
-    useAuthStore.setState({ accessToken: null, user: null })
-    const client = createClient()
-    const { result } = renderHook(() => useRetryDispatch(), {
-      wrapper: wrapper(client),
-    })
-
-    result.current.mutate("ride-1")
-
-    await waitFor(() => expect(result.current.isError).toBe(true))
-    expect(result.current.error).toEqual(new Error("Not authenticated"))
-    expect(retryDispatchMock).not.toHaveBeenCalled()
   })
 })

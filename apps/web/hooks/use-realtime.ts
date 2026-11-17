@@ -43,10 +43,6 @@ export function useRideRealtimeSync() {
     void queryClient.invalidateQueries({ queryKey: driverKeys.all })
   })
 
-  useRealtimeEvent(REALTIME_EVENTS.rideNoDrivers, () => {
-    void queryClient.invalidateQueries({ queryKey: rideKeys.all })
-  })
-
   useRealtimeEvent(REALTIME_EVENTS.rideSearching, () => {
     void queryClient.invalidateQueries({ queryKey: rideKeys.all })
   })

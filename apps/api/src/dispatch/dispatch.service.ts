@@ -6,6 +6,7 @@ import { RealtimeGateway } from "../realtime/realtime.gateway";
 import {
   DRIVER_HEARTBEAT_STALE_MS,
   MAX_DISPATCH_CANDIDATES,
+  OFFER_RETRY_COOLDOWN_MS,
   OFFER_TTL_MS,
 } from "./dispatch.constants";
 import { DriverLocationService } from "./driver-location.service";
@@ -40,12 +41,7 @@ export class DispatchService {
       },
     });
 
-    if (
-      !ride ||
-      ride.status !== "REQUESTED" ||
-      ride.driverId !== null ||
-      ride.dispatchExhaustedAt !== null
-    ) {
+    if (!ride || ride.status !== "REQUESTED" || ride.driverId !== null) {
       return;
     }
 
@@ -73,21 +69,39 @@ export class DispatchService {
     );
 
     if (candidates.length === 0) {
-      await this.markExhausted(ride.id, ride.riderId);
+      await this.deferDispatch(ride.id);
       return;
     }
 
+    const now = Date.now();
+    const currentFare = ride.estimatedFare.toNumber();
     const priorOffers = await this.prisma.rideOffer.findMany({
       where: { rideId },
-      select: { driverId: true },
+      select: {
+        id: true,
+        driverId: true,
+        resolution: true,
+        resolvedAt: true,
+        fareAtOffer: true,
+      },
     });
-    const priorDriverIds = new Set(priorOffers.map((offer) => offer.driverId));
+    const blockedDriverIds = new Set<string>();
+    const reofferByDriver = new Map<string, (typeof priorOffers)[number]>();
+
+    for (const offer of priorOffers) {
+      if (canReoffer(offer, currentFare, now)) {
+        reofferByDriver.set(offer.driverId, offer);
+      } else {
+        blockedDriverIds.add(offer.driverId);
+      }
+    }
+
     const candidateIds = candidates
       .map((candidate) => candidate.driverId)
-      .filter((driverId) => !priorDriverIds.has(driverId));
+      .filter((driverId) => !blockedDriverIds.has(driverId));
 
     if (candidateIds.length === 0) {
-      await this.markExhausted(ride.id, ride.riderId);
+      await this.deferDispatch(ride.id);
       return;
     }
 
@@ -110,7 +124,7 @@ export class DispatchService {
 
     for (const candidate of candidates) {
       if (
-        priorDriverIds.has(candidate.driverId) ||
+        blockedDriverIds.has(candidate.driverId) ||
         !eligibleDriverIds.has(candidate.driverId)
       ) {
         continue;
@@ -120,22 +134,43 @@ export class DispatchService {
       const expiresAt = new Date(shownAt.getTime() + OFFER_TTL_MS);
       let offer: { shownAt: Date; expiresAt: Date };
 
-      try {
-        offer = await this.prisma.rideOffer.create({
+      const priorOffer = reofferByDriver.get(candidate.driverId);
+
+      if (priorOffer) {
+        const renewed = await this.prisma.rideOffer.updateMany({
+          where: { id: priorOffer.id, resolution: { not: null } },
           data: {
-            rideId,
-            driverId: candidate.driverId,
+            resolution: null,
+            resolvedAt: null,
             fareAtOffer: ride.estimatedFare,
             shownAt,
             expiresAt,
           },
         });
-      } catch (error) {
-        if (isUniqueConstraintError(error)) {
+
+        if (renewed.count === 0) {
           continue;
         }
 
-        throw error;
+        offer = { shownAt, expiresAt };
+      } else {
+        try {
+          offer = await this.prisma.rideOffer.create({
+            data: {
+              rideId,
+              driverId: candidate.driverId,
+              fareAtOffer: ride.estimatedFare,
+              shownAt,
+              expiresAt,
+            },
+          });
+        } catch (error) {
+          if (isUniqueConstraintError(error)) {
+            continue;
+          }
+
+          throw error;
+        }
       }
 
       const payload: RideOfferPayload = {
@@ -159,6 +194,11 @@ export class DispatchService {
         expiresAt: offer.expiresAt.toISOString(),
       };
 
+      await this.prisma.ride.updateMany({
+        where: { id: ride.id, status: "REQUESTED", driverId: null },
+        data: { dispatchExhaustedAt: null },
+      });
+
       this.realtime.emitRideOffer(candidate.driverId, payload);
       return;
     }
@@ -176,7 +216,7 @@ export class DispatchService {
       return;
     }
 
-    await this.markExhausted(ride.id, ride.riderId);
+    await this.deferDispatch(ride.id);
   }
 
   async resolveOffer(
@@ -210,21 +250,34 @@ export class DispatchService {
     return true;
   }
 
-  private async markExhausted(rideId: string, riderId: string): Promise<void> {
-    const updated = await this.prisma.ride.updateMany({
-      where: {
-        id: rideId,
-        status: "REQUESTED",
-        driverId: null,
-        dispatchExhaustedAt: null,
-      },
+  private async deferDispatch(rideId: string): Promise<void> {
+    await this.prisma.ride.updateMany({
+      where: { id: rideId, status: "REQUESTED", driverId: null },
       data: { dispatchExhaustedAt: new Date() },
     });
-
-    if (updated.count > 0) {
-      this.realtime.emitRideNoDrivers(riderId, { rideId });
-    }
   }
+}
+
+type PriorOffer = {
+  resolution: "ACCEPTED" | "REJECTED" | "EXPIRED" | null;
+  resolvedAt: Date | null;
+  fareAtOffer: { toNumber(): number };
+};
+
+function canReoffer(
+  offer: PriorOffer,
+  currentFare: number,
+  now: number,
+): boolean {
+  if (!offer.resolution || !offer.resolvedAt) {
+    return false;
+  }
+
+  if (offer.fareAtOffer.toNumber() < currentFare) {
+    return true;
+  }
+
+  return offer.resolvedAt.getTime() <= now - OFFER_RETRY_COOLDOWN_MS;
 }
 
 function isUniqueConstraintError(error: unknown): boolean {

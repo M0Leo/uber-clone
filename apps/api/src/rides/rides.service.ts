@@ -1007,12 +1007,7 @@ export class RidesService {
       include: driverRideInclude,
     });
 
-    const dispatchState =
-      ride?.status === "REQUESTED"
-        ? ride.dispatchExhaustedAt
-          ? "NO_DRIVERS"
-          : "SEARCHING"
-        : null;
+    const dispatchState = ride?.status === "REQUESTED" ? "SEARCHING" : null;
 
     return { ride: ride ? mapRide(ride) : null, dispatchState };
   }

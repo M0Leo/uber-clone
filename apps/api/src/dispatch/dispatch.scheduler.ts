@@ -7,6 +7,7 @@ import {
 import { ConfigService } from "@nestjs/config";
 import { PrismaService } from "../prisma/prisma.service";
 import {
+  DISPATCH_RETRY_MS,
   DISPATCH_TICK_MS,
   DRIVER_HEARTBEAT_STALE_MS,
   PRESENCE_SWEEP_EVERY_TICKS,
@@ -155,11 +156,15 @@ export class DispatchScheduler implements OnModuleInit, OnModuleDestroy {
 
   private async recoverInterruptedDispatch(now: Date): Promise<void> {
     const cutoff = new Date(now.getTime() - this.rideRequestTtlMs);
+    const retryBefore = new Date(now.getTime() - DISPATCH_RETRY_MS);
     const rides = await this.prisma.ride.findMany({
       where: {
         status: "REQUESTED",
         driverId: null,
-        dispatchExhaustedAt: null,
+        OR: [
+          { dispatchExhaustedAt: null },
+          { dispatchExhaustedAt: { lte: retryBefore } },
+        ],
         requestedAt: { gte: cutoff },
       },
       select: { id: true },

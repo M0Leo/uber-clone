@@ -5,7 +5,6 @@ import {
   REALTIME_EVENTS,
   type RideOfferClosedPayload,
   type RideOfferPayload,
-  type RideNoDriversPayload,
   type RideSearchingPayload,
   type RideUpdatedPayload,
 } from "@repo/shared";
@@ -230,7 +229,6 @@ describe("RealtimeGateway publisher", () => {
     rideId: "ride-1",
     reason: "REJECTED",
   } as RideOfferClosedPayload;
-  const noDrivers = { rideId: "ride-1" } as RideNoDriversPayload;
   const searching = { rideId: "ride-1" } as RideSearchingPayload;
   const updated = {
     rideId: "ride-1",
@@ -253,18 +251,6 @@ describe("RealtimeGateway publisher", () => {
 
     expect(to).toHaveBeenCalledWith("driver:driver-1");
     expect(emit).toHaveBeenCalledWith(REALTIME_EVENTS.offerClosed, offerClosed);
-  });
-
-  it("sends no-driver events to the rider room", () => {
-    const { gateway, to, emit } = createPublisher();
-
-    gateway.emitRideNoDrivers("rider-1", noDrivers);
-
-    expect(to).toHaveBeenCalledWith("rider:rider-1");
-    expect(emit).toHaveBeenCalledWith(
-      REALTIME_EVENTS.rideNoDrivers,
-      noDrivers,
-    );
   });
 
   it("sends searching events to the rider room", () => {

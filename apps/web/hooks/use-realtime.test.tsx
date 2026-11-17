@@ -281,20 +281,6 @@ describe("useRideRealtimeSync", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: driverKeys.all })
   })
 
-  it("invalidates ride queries on ride:no-drivers", () => {
-    const { invalidateSpy } = setup()
-
-    act(() => {
-      realtime.emit(REALTIME_EVENTS.rideNoDrivers, { rideId: "ride-1" })
-    })
-
-    expect(invalidateSpy).toHaveBeenCalledTimes(1)
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: rideKeys.all })
-    expect(invalidateSpy).not.toHaveBeenCalledWith({
-      queryKey: driverKeys.all,
-    })
-  })
-
   it("invalidates ride queries on ride:searching", () => {
     const { invalidateSpy } = setup()
 

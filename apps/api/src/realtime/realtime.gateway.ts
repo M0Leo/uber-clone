@@ -12,7 +12,6 @@ import {
   REALTIME_NAMESPACE,
   type RideOfferClosedPayload,
   type RideOfferPayload,
-  type RideNoDriversPayload,
   type RideSearchingPayload,
   type RideUpdatedPayload,
 } from "@repo/shared";
@@ -110,14 +109,6 @@ export class RealtimeGateway
     this.emitToRoom(
       `driver:${driverId}`,
       REALTIME_EVENTS.offerClosed,
-      payload,
-    );
-  }
-
-  emitRideNoDrivers(riderId: string, payload: RideNoDriversPayload): void {
-    this.emitToRoom(
-      `rider:${riderId}`,
-      REALTIME_EVENTS.rideNoDrivers,
       payload,
     );
   }

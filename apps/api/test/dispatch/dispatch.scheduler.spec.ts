@@ -90,6 +90,27 @@ describe("DispatchScheduler", () => {
     expect(dispatch.dispatchRide).toHaveBeenCalledWith("ride-1");
   });
 
+  it("retries rides whose deferred dispatch is due", async () => {
+    const { scheduler, prisma, dispatch } = createScheduler();
+    prisma.ride.findMany.mockResolvedValue([{ id: "ride-1" }]);
+
+    await scheduler.sweepOnce();
+
+    expect(prisma.ride.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: "REQUESTED",
+          driverId: null,
+          OR: expect.arrayContaining([
+            { dispatchExhaustedAt: null },
+            { dispatchExhaustedAt: { lte: expect.any(Date) } },
+          ]),
+        }),
+      }),
+    );
+    expect(dispatch.dispatchRide).toHaveBeenCalledWith("ride-1");
+  });
+
   it("marks stale drivers offline, removes them from GEO, and retries their offer", async () => {
     const { scheduler, prisma, locations, dispatch } = createScheduler();
     prisma.rideOffer.findMany

@@ -184,7 +184,7 @@ details:
 | `GET` | `/rides/:rideId/rating` | Bearer | Get the ride rating as a participant or admin |
 | `PATCH` | `/rides/:rideId/fare` | `RIDER` | Update the offered fare while searching |
 | `POST` | `/rides/:rideId/cancel` | `RIDER` | Cancel an unstarted ride |
-| `POST` | `/rides/:rideId/retry-dispatch` | `RIDER` | Clear no-driver exhaustion and search again |
+| `POST` | `/rides/:rideId/retry-dispatch` | `RIDER` | Force an immediate dispatch attempt |
 | `POST` | `/rides/:rideId/decline` | `DRIVER` | Decline or expire the current ride offer |
 | `POST` | `/rides/:rideId/accept` | `DRIVER` | Accept a ride |
 | `POST` | `/rides/:rideId/arrive` | `DRIVER` | Mark arrival at pickup |
@@ -265,26 +265,25 @@ and expiry. Redis is only the location index and realtime adapter.
 1. The rider creates a ride (`REQUESTED`). Initial dispatch runs after commit,
    and the scheduler recovers any interrupted `REQUESTED` ride within
    `RIDE_REQUEST_TTL_SECONDS`.
-2. Dispatch requires the ride to be `REQUESTED`, unassigned, and not marked
-   `dispatchExhaustedAt`; any active unexpired offer means the ride is already
-   being offered.
+2. Dispatch requires the ride to be `REQUESTED` and unassigned; any active
+   unexpired offer means the ride is already being offered.
 3. Candidates are read from `drivers:locations` with
    `GEOSEARCH ... BYRADIUS 3 km ASC`, capped at 25. Postgres then verifies
    `IDLE`, `isOnline`, `isAvailable`, fresh `lastHeartbeatAt`, an `APPROVED`
    vehicle, and no live offer.
-4. Drivers with a prior `RideOffer` row for the ride are removed. The first
-   eligible candidate gets a new `RideOffer` row. The partial unique indexes
-   make concurrent dispatch safe: a losing insert advances to the next
-   candidate. The driver stays `IDLE`.
-5. The dispatcher emits `ride:offer` after the insert. The offer is valid for
-   15 seconds (`OFFER_TTL_MS`).
+4. Drivers with a recent prior `RideOffer` at the same fare are skipped. A prior
+   offer becomes eligible again after a 60-second cooldown, or immediately when
+   the rider raises the fare; in that case the existing row is renewed with the
+   new fare instead of inserting a duplicate. The first eligible candidate gets
+   an offer, and concurrent inserts advance to the next candidate.
+5. The dispatcher emits `ride:offer` after the insert or renewal. The offer is
+   valid for 15 seconds (`OFFER_TTL_MS`).
 6. Only one offer per ride is active. Accept, reject, timeout, fare change,
    ride cancellation, or driver offline resolves it; the scheduler then offers
    the ride to the next candidate on a later tick.
-7. When no eligible candidate remains, the ride is marked
-   `dispatchExhaustedAt` and the rider receives `ride:no-drivers`. The rider can
-   call `POST /rides/:rideId/retry-dispatch` to clear the marker and search
-   again. The ride itself stays `REQUESTED`.
+7. When no eligible candidate remains, `dispatchExhaustedAt` is refreshed as a
+   5-second retry timestamp and the ride stays `REQUESTED`. No rider event is
+   emitted; the scheduler keeps trying as drivers come online.
 
 The former `POST /rides/:rideId/offer` route has been removed. Drivers no longer
 open offers themselves; the dispatcher creates them and drivers read the current
@@ -320,7 +319,7 @@ failure, and the scheduler repairs stale GEO membership.
 Socket.IO uses namespace `/realtime`, authenticated with the access token in
 `auth.token` (or a Bearer handshake header). Sockets join `rider:<userId>` and,
 for drivers, `driver:<driverId>`. The server emits `ride:offer`,
-`offer:closed`, `ride:no-drivers`, `ride:searching`, and `ride:updated`.
+`offer:closed`, `ride:searching`, and `ride:updated`.
 REST remains authoritative and polling fallbacks stay available. The full event
 table is in [Realtime contract](#realtime-contract).
 
@@ -770,7 +769,7 @@ A trip requested by a rider and fulfilled by an optional driver.
 | `riderId` | `String` | `@db.Uuid` | FK → `User.id` |
 | `driverId` | `String?` | `@db.Uuid` | FK → `Driver.id`; null until matched |
 | `status` | `RideStatus` | `@default(REQUESTED)` | |
-| `dispatchExhaustedAt` | `DateTime?` | Nullable | Set when no candidate remains; cleared by retry or fare change |
+| `dispatchExhaustedAt` | `DateTime?` | Nullable | Internal 5-second retry timestamp after no candidate; cleared on offer, retry, or fare change |
 | `pickupLatitude` | `Decimal` | `@db.Decimal(10, 8)` | |
 | `pickupLongitude` | `Decimal` | `@db.Decimal(11, 8)` | |
 | `pickupAddress` | `String` | Required | |
@@ -1120,7 +1119,7 @@ type DriverOfferResponse = {
   offer: RideOfferPayload | null;
 };
 
-type DispatchState = "SEARCHING" | "NO_DRIVERS" | null;
+type DispatchState = "SEARCHING" | null;
 
 type ActiveRideResponse = {
   ride: Ride | null;
@@ -1215,7 +1214,7 @@ type Rating = {
 | R12 | `GET` | `/rides/:rideId/rating` | Participant | Get the ride rating |
 | R13 | `PATCH` | `/rides/:rideId/fare` | `RIDER` | Update the offered fare |
 | R15 | `POST` | `/rides/:rideId/decline` | `DRIVER` | Decline or expire the current ride offer |
-| R19 | `POST` | `/rides/:rideId/retry-dispatch` | `RIDER` | Clear no-driver exhaustion and search again |
+| R19 | `POST` | `/rides/:rideId/retry-dispatch` | `RIDER` | Force an immediate dispatch attempt |
 | R16 | `POST` | `/rides/:rideId/arrive` | `DRIVER` | Mark arrival at pickup |
 | R17 | `GET` | `/rides/:rideId/driver-location` | `RIDER` | Poll the assigned driver's live location |
 | R18 | `GET` | `/rides/:rideId/nearby-drivers` | `RIDER` | List available drivers near the pickup while searching |
@@ -1774,13 +1773,13 @@ or:
 }
 ```
 
-`dispatchState` is `SEARCHING` for a `REQUESTED` ride that still has candidates
-to try, `NO_DRIVERS` when `Ride.dispatchExhaustedAt` is set, and `null` for any
+`dispatchState` is `SEARCHING` for every `REQUESTED` ride and `null` for any
 non-`REQUESTED` ride. `RIDER` is scoped by `riderId`; `DRIVER` by `driverId`.
-When `NO_DRIVERS` is returned, the rider can call
-`POST /rides/:rideId/retry-dispatch`; the web client shows “No drivers
-available” plus Retry and keeps cancellation available. The 60-second
-completed-ride prompt is suppressed in that state.
+`Ride.dispatchExhaustedAt` is an internal retry timestamp and is never exposed
+as a rider-facing state. When no driver is online, dispatch is deferred for 5
+seconds and retried automatically. After 60 seconds of searching the web client
+offers **Raise fare**, **Keep searching**, or **Decline ride**; the request
+keeps searching in the background.
 
 ---
 
@@ -1968,8 +1967,9 @@ The rider can use −/+ one-EGP steps in the web client or submit a typed amount
 - The exact submitted amount is stored as `estimatedFare`.
 - Any unresolved offer is resolved `EXPIRED` and released; that driver receives
   `offer:closed` with reason `FARE_CHANGED`.
-- `dispatchExhaustedAt` is cleared, so a `NO_DRIVERS` ride searches again at the
-  new fare. Previously offered drivers remain excluded.
+- `dispatchExhaustedAt` is cleared. Drivers who previously declined or timed out
+  become eligible again immediately at the new fare; the existing `RideOffer`
+  row is renewed instead of inserting a duplicate.
 - The fare is locked once the ride becomes `ACCEPTED`, so the driver does not
   see a moving offer after accepting.
 
@@ -2103,18 +2103,20 @@ no longer `REQUESTED`.
 
 **Role:** Rider owner · **Status:** Implemented
 
-Clear the no-driver exhaustion marker and search again. The request has no
-body. This is the Retry action shown when `GET /rides/active` returns
-`dispatchState: "NO_DRIVERS"`.
+Force an immediate dispatch attempt for a `REQUESTED` ride. The request has no
+body. This endpoint is retained for API compatibility; the rider UI no longer
+needs it because search retries automatically.
 
 **Rules**
 
 - The ride must belong to the caller and still be `REQUESTED`.
-- `dispatchExhaustedAt` is cleared; already-offered drivers remain excluded.
-- The rider receives `ride:searching`, dispatch starts immediately, and the
-  response returns `dispatchState: "SEARCHING"`.
-- If no candidates remain, the scheduler/dispatcher sets
-  `dispatchExhaustedAt` again and emits `ride:no-drivers`.
+- `dispatchExhaustedAt` is cleared so the scheduler tries again on its next tick,
+  and dispatch starts immediately in this request.
+- Existing resolved offers follow the normal re-offer rules (60-second cooldown
+  or a higher fare).
+- The rider receives `ride:searching` and the response returns
+  `dispatchState: "SEARCHING"`. No `ride:no-drivers` event is emitted; if no
+  candidate is available, dispatch is simply deferred again.
 
 **Response — `200 OK`** — `ActiveRideResponse` with the same ride and
 `dispatchState: "SEARCHING"`.
@@ -2575,7 +2577,7 @@ the refunded portion of those payments.
 stateDiagram-v2
   [*] --> REQUESTED: R2 create
   REQUESTED --> REQUESTED: dispatcher offers / R15 decline / R13 fare
-  REQUESTED --> REQUESTED: R19 retry when NO_DRIVERS
+  REQUESTED --> REQUESTED: automatic retry after deferral / R19 force search
   REQUESTED --> ACCEPTED: R6 driver accepts
   REQUESTED --> CANCELLED: R9 rider/admin cancels
   REQUESTED --> CANCELLED: lazy expiry (NO_DRIVER_FOUND)
@@ -2613,14 +2615,14 @@ stateDiagram-v2
 
 | Event | Side effects |
 | --- | --- |
-| Dispatcher offer | Create one unresolved `RideOffer`; driver stays `IDLE`; emit `ride:offer` |
+| Dispatcher offer | Create or renew one unresolved `RideOffer`; driver stays `IDLE`; emit `ride:offer` |
 | R15 decline/expire | Set `RideOffer.resolution`/`resolvedAt`; emit `offer:closed`; dispatch next candidate |
 | R6 accept | `Ride.driverId`, `acceptedAt`; `Driver BUSY`, unavailable; matching offer `ACCEPTED`; remove from GEO; emit `ride:updated` |
 | R16 arrive | Set `Ride.arrivedAt` once; no driver state change |
 | R7 start | `startedAt`; requires `arrivedAt`; no driver state change |
 | R8 complete | `actualDistance`, `actualDuration`, `finalFare`, `completedAt`; `Driver.totalRides += 1`; restore `IDLE`/`OFFLINE` status; create `Payment` |
 | R9 cancel/release | `cancelledAt`/`cancellationReason` or re-dispatch; resolve open offer; re-idle the driver |
-| R19 retry | Clear `dispatchExhaustedAt`; emit `ride:searching`; dispatch again |
+| R19 force search | Clear `dispatchExhaustedAt`; emit `ride:searching`; dispatch again |
 | R11 rating | Insert `ratings`; recompute `Driver.rating`; mirror `Ride.rating`/`feedback` |
 | V1/V3/V4 vehicle change | Reset or remove approval; force driver offline/unavailable |
 | AD9 vehicle decision | Rejection/pending forces driver offline/unavailable |
@@ -2651,8 +2653,7 @@ or lifecycle transition fail.
 | --- | --- | --- | --- |
 | `ride:offer` | `driver:<driverId>` | `RideOfferPayload` | The dispatcher claims this driver for a ride |
 | `offer:closed` | `driver:<driverId>` | `{ rideId, reason }` | The offer is rejected, expired, fare-changed, ride-cancelled, or the driver went offline |
-| `ride:no-drivers` | `rider:<userId>` | `{ rideId }` | No eligible candidate remains; `dispatchState` becomes `NO_DRIVERS` |
-| `ride:searching` | `rider:<userId>` | `{ rideId }` | R19 retry starts (initial dispatch emits no event) |
+| `ride:searching` | `rider:<userId>` | `{ rideId }` | R19 force-search starts (initial dispatch emits no event) |
 | `ride:updated` | `rider:<userId>` and assigned `driver:<driverId>` | `{ rideId, status }` | Ride status changes (accept/cancel/complete) |
 
 `offer:closed.reason` is one of `REJECTED`, `EXPIRED`, `FARE_CHANGED`,
@@ -2682,8 +2683,8 @@ or lifecycle transition fail.
   transition still succeeds.
 - `GET /drivers/me/offer` recovers a missed `ride:offer` or a reconnecting
   driver.
-- `GET /rides/active` recovers missed `ride:updated`, `ride:no-drivers`, and
-  `ride:searching` events and exposes `dispatchState`.
+- `GET /rides/active` recovers missed `ride:updated` and `ride:searching`
+  events and exposes `dispatchState`.
 - R18 and the driver ride-request list remain polling fallbacks. R10 live
   tracking is still planned; use R17 for the assigned driver's location.
 

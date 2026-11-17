@@ -3,7 +3,6 @@ export const REALTIME_NAMESPACE = "/realtime";
 export const REALTIME_EVENTS = {
   rideOffer: "ride:offer",
   offerClosed: "offer:closed",
-  rideNoDrivers: "ride:no-drivers",
   rideSearching: "ride:searching",
   rideUpdated: "ride:updated",
 } as const;
@@ -37,10 +36,6 @@ export type OfferClosedReason =
 export interface RideOfferClosedPayload {
   rideId: string;
   reason: OfferClosedReason;
-}
-
-export interface RideNoDriversPayload {
-  rideId: string;
 }
 
 export interface RideSearchingPayload {

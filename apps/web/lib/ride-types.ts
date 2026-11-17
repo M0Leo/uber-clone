@@ -121,7 +121,7 @@ export interface UpdateRideFareInput {
   fare: number
 }
 
-export type DispatchState = "SEARCHING" | "NO_DRIVERS"
+export type DispatchState = "SEARCHING"
 
 export interface ActiveRideResponse {
   ride: Ride | null

@@ -124,9 +124,10 @@ The dispatcher offers **one driver at a time** for 15 seconds:
    `ride:offer`. A P2002 unique-offer race advances to the next candidate.
 4. Accept, reject, expiry, fare change, cancellation, or going offline resolves
    the offer. Reject/timeout advances to the next candidate.
-5. Exhausted candidates set `Ride.dispatchExhaustedAt`; the rider gets
-   `ride:no-drivers` and can call `POST /rides/:rideId/retry-dispatch`.
-6. The scheduler runs about once per second, expires offers, recovers
+5. If no eligible driver is online, dispatch is deferred for 5 seconds and
+   retried automatically. Drivers who declined or timed out can be re-offered
+   after a 60-second cooldown, or immediately when the rider raises the fare.
+6. The scheduler runs about once per second, expires offers, retries deferred
    `REQUESTED` rides, and reconciles driver status/heartbeat with the GEO index
    every 10 ticks.
 
@@ -149,14 +150,16 @@ makes rooms work across API instances.
 | --- | --- | --- |
 | `ride:offer` | driver | A 15-second offer payload |
 | `offer:closed` | driver | Rejection, expiry, fare change, cancellation, or offline |
-| `ride:no-drivers` | rider | No candidates remain |
-| `ride:searching` | rider | R19 retry started (initial dispatch emits no event) |
+| `ride:searching` | rider | R19 force-search started (initial dispatch emits no event) |
 | `ride:updated` | rider + assigned driver | Ride status changed |
 
 REST remains authoritative. `GET /rides/active` exposes `dispatchState`
-(`SEARCHING`, `NO_DRIVERS`, or `null`), `GET /drivers/me/offer` recovers missed
-offers, and R17/R18 remain polling fallbacks. See
-[`docs/API.md`](docs/API.md#realtime-contract) for payloads and exact semantics.
+(`SEARCHING` or `null`); a `REQUESTED` ride stays `SEARCHING` while it waits for
+a driver, including between automatic retries. After 60 seconds the rider is
+offered **Raise fare**, **Keep searching**, or **Decline ride**.
+`GET /drivers/me/offer` recovers missed offers, and R17/R18 remain polling
+fallbacks. See [`docs/API.md`](docs/API.md#realtime-contract) for payloads and
+exact semantics.
 
 ## Movement-free smoke test
 
@@ -279,7 +282,7 @@ curl -s "$API/rides/active" -H "Authorization: Bearer $RIDER_TOKEN"
 The ride is `ACCEPTED` once, `dispatchState` is `null`, the winning driver is
 `BUSY`, and no second active assignment exists.
 
-### 5. No-driver and retry path
+### 5. Continuous search path
 
 Take both drivers offline with the dev control, or stop their heartbeats:
 
@@ -288,14 +291,18 @@ curl -s -X POST "$API/dev/drivers/$DRIVER1_ID/presence" -H "$CT" \
   -d '{"status":"OFFLINE"}'
 ```
 
-Create a new rider request. It should end with `dispatchState: "NO_DRIVERS"` and
-the rider UI should show “No drivers available” plus Retry. Call
-`POST /rides/$RIDE_ID/retry-dispatch`; it clears exhaustion and returns
-`dispatchState: "SEARCHING"`. Clearing the local GEO set is also valid:
+Create a new rider request. `GET /rides/active` keeps returning
+`dispatchState: "SEARCHING"`; no `ride:no-drivers` event is emitted. Bring a
+driver back online (or refresh their location/heartbeat) and the next scheduler
+tick offers the ride automatically. Clearing the local GEO set is also valid:
 
 ```bash
 curl -s -X POST "$API/dev/dispatch/reset"
 ```
+
+After 60 seconds the rider UI offers **Raise fare**, **Keep searching**, or
+**Decline ride** while the request keeps searching. Raising the fare also makes
+drivers who previously declined eligible again immediately.
 
 ### 6. Expiry, restart, and stale heartbeat
 

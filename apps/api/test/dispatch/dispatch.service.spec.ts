@@ -112,20 +112,114 @@ describe("DispatchService", () => {
     expect(realtime.emitRideNoDrivers).not.toHaveBeenCalled();
   });
 
-  it("does not re-offer a ride to a driver who already saw it", async () => {
+  it("keeps searching after a deferred attempt", async () => {
+    const { service, prisma, locations } = createService();
+    prisma.ride.findUnique.mockResolvedValue({
+      ...createRide(),
+      dispatchExhaustedAt: new Date("2026-11-16T10:00:01.000Z"),
+    });
+    locations.nearby.mockResolvedValue([
+      { driverId: "driver-1", distanceKm: 0.5 },
+    ]);
+    prisma.driver.findMany.mockResolvedValue([{ id: "driver-1" }]);
+    prisma.rideOffer.create.mockResolvedValue({
+      shownAt: new Date("2026-11-16T10:00:02.000Z"),
+      expiresAt: new Date("2026-11-16T10:00:17.000Z"),
+    });
+
+    await service.dispatchRide("ride-1");
+
+    expect(locations.nearby).toHaveBeenCalled();
+    expect(prisma.rideOffer.create).toHaveBeenCalled();
+  });
+
+  it("re-offers a driver after the retry cooldown", async () => {
     const { service, prisma, locations, realtime } = createService();
     prisma.ride.findUnique.mockResolvedValue(createRide());
     locations.nearby.mockResolvedValue([
       { driverId: "driver-1", distanceKm: 0.5 },
     ]);
-    prisma.rideOffer.findMany.mockResolvedValue([{ driverId: "driver-1" }]);
+    prisma.rideOffer.findMany.mockResolvedValue([
+      {
+        id: "offer-1",
+        driverId: "driver-1",
+        resolution: "EXPIRED",
+        resolvedAt: new Date(Date.now() - 61_000),
+        fareAtOffer: decimal(50),
+      },
+    ]);
+    prisma.driver.findMany.mockResolvedValue([{ id: "driver-1" }]);
+
+    await service.dispatchRide("ride-1");
+
+    expect(prisma.rideOffer.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: "offer-1" }),
+        data: expect.objectContaining({
+          resolution: null,
+          resolvedAt: null,
+          shownAt: expect.any(Date),
+          expiresAt: expect.any(Date),
+        }),
+      }),
+    );
+    expect(realtime.emitRideOffer).toHaveBeenCalledWith(
+      "driver-1",
+      expect.anything(),
+    );
+  });
+
+  it("re-offers a driver immediately when the fare increased", async () => {
+    const { service, prisma, locations, realtime } = createService();
+    prisma.ride.findUnique.mockResolvedValue({
+      ...createRide(),
+      estimatedFare: decimal(75),
+    });
+    locations.nearby.mockResolvedValue([
+      { driverId: "driver-1", distanceKm: 0.5 },
+    ]);
+    prisma.rideOffer.findMany.mockResolvedValue([
+      {
+        id: "offer-1",
+        driverId: "driver-1",
+        resolution: "REJECTED",
+        resolvedAt: new Date(Date.now() - 1_000),
+        fareAtOffer: decimal(50),
+      },
+    ]);
+    prisma.driver.findMany.mockResolvedValue([{ id: "driver-1" }]);
+
+    await service.dispatchRide("ride-1");
+
+    expect(prisma.rideOffer.updateMany).toHaveBeenCalled();
+    expect(realtime.emitRideOffer).toHaveBeenCalledWith(
+      "driver-1",
+      expect.anything(),
+    );
+  });
+
+  it("does not re-offer a driver who declined recently at the same fare", async () => {
+    const { service, prisma, locations, realtime } = createService();
+    prisma.ride.findUnique.mockResolvedValue(createRide());
+    locations.nearby.mockResolvedValue([
+      { driverId: "driver-1", distanceKm: 0.5 },
+    ]);
+    prisma.rideOffer.findMany.mockResolvedValue([
+      {
+        id: "offer-1",
+        driverId: "driver-1",
+        resolution: "REJECTED",
+        resolvedAt: new Date(Date.now() - 1_000),
+        fareAtOffer: decimal(50),
+      },
+    ]);
+    prisma.driver.findMany.mockResolvedValue([{ id: "driver-1" }]);
 
     await service.dispatchRide("ride-1");
 
     expect(prisma.rideOffer.create).not.toHaveBeenCalled();
-    expect(realtime.emitRideNoDrivers).toHaveBeenCalledWith("rider-1", {
-      rideId: "ride-1",
-    });
+    expect(prisma.rideOffer.updateMany).not.toHaveBeenCalled();
+    expect(realtime.emitRideOffer).not.toHaveBeenCalled();
   });
 
   it("leaves an existing live offer alone", async () => {
@@ -191,17 +285,21 @@ describe("DispatchService", () => {
     );
   });
 
-  it("marks a ride exhausted only once when no live offer exists", async () => {
+  it("defers each failed attempt without notifying the rider", async () => {
     const { service, prisma, realtime } = createService();
     prisma.ride.findUnique.mockResolvedValue(createRide());
-    prisma.ride.updateMany
-      .mockResolvedValueOnce({ count: 1 })
-      .mockResolvedValueOnce({ count: 0 });
 
     await service.dispatchRide("ride-1");
     await service.dispatchRide("ride-1");
 
-    expect(realtime.emitRideNoDrivers).toHaveBeenCalledTimes(1);
+    expect(prisma.ride.updateMany).toHaveBeenCalledTimes(2);
+    expect(prisma.ride.updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: { id: "ride-1", status: "REQUESTED", driverId: null },
+        data: { dispatchExhaustedAt: expect.any(Date) },
+      }),
+    );
+    expect(realtime.emitRideNoDrivers).not.toHaveBeenCalled();
   });
 
   it("resolves an offer idempotently", async () => {

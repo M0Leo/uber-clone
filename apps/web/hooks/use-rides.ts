@@ -304,23 +304,3 @@ export function useCreateRide() {
     },
   })
 }
-
-export function useRetryDispatch() {
-  const token = useAuthStore((state) => state.accessToken)
-  const userId = useAuthStore((state) => state.user?.id)
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationFn: (rideId: string) => {
-      if (!token) {
-        throw new Error("Not authenticated")
-      }
-
-      return ridesApi.retryDispatch(rideId, token)
-    },
-    onSuccess: (response) => {
-      queryClient.setQueryData<ActiveRideResponse>(rideKeys.active(userId), response)
-      void queryClient.invalidateQueries({ queryKey: rideKeys.all })
-    },
-  })
-}

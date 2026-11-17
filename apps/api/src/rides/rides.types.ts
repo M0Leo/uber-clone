@@ -17,7 +17,7 @@ export interface FareEstimate {
   route: RouteGeometry | null;
 }
 
-export type DispatchState = "SEARCHING" | "NO_DRIVERS";
+export type DispatchState = "SEARCHING";
 
 export interface ActiveRideResponse {
   ride: Ride | null;
