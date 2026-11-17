@@ -1016,6 +1016,30 @@ export class RidesService {
     return { ride: ride ? mapRide(ride) : null, dispatchState };
   }
 
+  async getRide(user: AuthUser, rideId: string): Promise<Ride> {
+    const where: Prisma.RideWhereInput =
+      user.role === "ADMIN"
+        ? { id: rideId }
+        : {
+            id: rideId,
+            OR: [
+              { riderId: user.id },
+              { driver: { userId: user.id } },
+            ],
+          };
+
+    const ride = await this.prisma.ride.findFirst({
+      where,
+      include: driverRideInclude,
+    });
+
+    if (!ride) {
+      throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+    }
+
+    return mapRide(ride);
+  }
+
   async getDriverLocation(
     userId: string,
     rideId: string,

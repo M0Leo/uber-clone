@@ -79,6 +79,14 @@ export class RidesController {
     return this.ridesService.getActiveRide(user);
   }
 
+  @Get(":rideId")
+  getRide(
+    @CurrentUser() user: AuthUser,
+    @Param("rideId", new ParseUUIDPipe()) rideId: string,
+  ): Promise<Ride> {
+    return this.ridesService.getRide(user, rideId);
+  }
+
   @Get(":rideId/driver-location")
   @Roles("RIDER")
   getDriverLocation(

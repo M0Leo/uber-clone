@@ -305,4 +305,70 @@ describe("RidesService", () => {
       service.getNearbyDrivers("rider-1", "ride-1"),
     ).rejects.toThrow();
   });
+
+  it("returns ride details to the rider, assigned driver, or admin", async () => {
+    const { service, prisma } = createService();
+    const ride = { id: "ride-1", status: "COMPLETED" };
+    prisma.ride.findFirst.mockResolvedValue(ride);
+
+    await expect(
+      service.getRide(
+        { id: "rider-1", email: "rider@example.com", role: "RIDER" },
+        "ride-1",
+      ),
+    ).resolves.toBe(ride);
+    await expect(
+      service.getRide(
+        { id: "driver-user-1", email: "driver@example.com", role: "DRIVER" },
+        "ride-1",
+      ),
+    ).resolves.toBe(ride);
+    await expect(
+      service.getRide(
+        { id: "admin-1", email: "admin@example.com", role: "ADMIN" },
+        "ride-1",
+      ),
+    ).resolves.toBe(ride);
+
+    expect(prisma.ride.findFirst).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: {
+          id: "ride-1",
+          OR: [
+            { riderId: "rider-1" },
+            { driver: { userId: "rider-1" } },
+          ],
+        },
+      }),
+    );
+    expect(prisma.ride.findFirst).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: {
+          id: "ride-1",
+          OR: [
+            { riderId: "driver-user-1" },
+            { driver: { userId: "driver-user-1" } },
+          ],
+        },
+      }),
+    );
+    expect(prisma.ride.findFirst).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({ where: { id: "ride-1" } }),
+    );
+  });
+
+  it("returns not found for a ride the caller cannot access", async () => {
+    const { service, prisma } = createService();
+    prisma.ride.findFirst.mockResolvedValue(null);
+
+    await expect(
+      service.getRide(
+        { id: "rider-2", email: "other@example.com", role: "RIDER" },
+        "ride-1",
+      ),
+    ).rejects.toThrow("Ride not found");
+  });
 });

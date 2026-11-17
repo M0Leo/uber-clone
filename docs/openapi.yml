@@ -7,11 +7,11 @@ info:
 
     - **Implemented:** authentication, profile management, the driver workspace
       (D1-D13), vehicle management (V1-V4), global Redis GEO sequential
-      dispatch, rider booking and history (R1-R4), the driver
+      dispatch, rider booking, details, and history (R1-R5), the driver
       accept/arrive/start/complete lifecycle with cash settlement, rider
       live-location polling (R6-R9, R13, R15-R19), and the Socket.IO
       `/realtime` namespace with REST polling fallbacks.
-    - **Planned:** ride details, ETA tracking, and ratings (R5, R10-R12),
+    - **Planned:** ETA tracking and ratings (R10-R12),
       card payments (P1-P7), and administration (AD1-AD16).
 
     Operations are marked with `x-implementation-status` and, where applicable,
@@ -1157,7 +1157,7 @@ paths:
       description: Returns the ride with rider, driver, and payment. Only participants and admins can read it.
       operationId: getRide
       x-endpoint-id: R5
-      x-implementation-status: planned
+      x-implementation-status: implemented
       x-required-role: Participant or ADMIN
       parameters:
         - $ref: '#/components/parameters/RideId'

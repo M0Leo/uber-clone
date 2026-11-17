@@ -7,7 +7,8 @@ It has two parts:
   the driver workspace (profile, status, heartbeat, location, current offer,
   nearby requests, ride history, earnings, and ratings), vehicle
   registration/management, rider fare estimates, ride requests, fare updates,
-  cancellation, active-ride lookup with dispatch state, rider ride history,
+  cancellation, ride details, active-ride lookup with dispatch state, rider
+  ride history,
   Redis GEO sequential dispatch, the driver accept/arrive/start/complete
   lifecycle, cash settlement on completion, rider polling of the assigned
   driver's live location, nearby-driver visibility while matching, and the
@@ -1202,6 +1203,7 @@ type Rating = {
 | R2 | `POST` | `/rides` | `RIDER` | Request a ride |
 | R3 | `GET` | `/rides/active` | `RIDER`/`DRIVER` | Current active ride, if any |
 | R4 | `GET` | `/rides` | `RIDER` | Rider ride history |
+| R5 | `GET` | `/rides/:rideId` | Participant | Ride details |
 | R6 | `POST` | `/rides/:rideId/accept` | `DRIVER` | Accept a ride |
 | R7 | `POST` | `/rides/:rideId/start` | `DRIVER` | Start the trip |
 | R8 | `POST` | `/rides/:rideId/complete` | `DRIVER` | Complete the trip and settle payment |
@@ -1217,7 +1219,6 @@ type Rating = {
 
 | ID | Method | Path | Role | Purpose |
 | --- | --- | --- | --- | --- |
-| R5 | `GET` | `/rides/:rideId` | Participant | Ride details |
 | R10 | `GET` | `/rides/:rideId/tracking` | Participant | Driver location and ETA |
 | R11 | `POST` | `/rides/:rideId/rating` | `RIDER` | Rate the driver |
 | R12 | `GET` | `/rides/:rideId/rating` | Participant | Get the ride rating |
@@ -1805,7 +1806,7 @@ Admins will use `GET /admin/rides` instead.
 
 #### R5 — `GET /rides/:rideId`
 
-**Role:** Rider owner, assigned driver, or `ADMIN` · **Status:** Planned
+**Role:** Rider owner, assigned driver, or `ADMIN` · **Status:** Implemented
 
 **Response — `200 OK`** — `Ride` with `rider`, `driver`, and `payment`.
 
@@ -2745,12 +2746,12 @@ implementation. The current document makes the assumption noted in each row.
 | User / auth | `User` | 7 — `/auth/*` | — |
 | Driver | `Driver` | 13 — D1–D13 | — |
 | Vehicle | `Vehicle` | 4 — V1–V4 | — |
-| Ride | `Ride`, `RideOffer` | 14 — R1–R4, R6–R9, R13, R15–R19 | 4 — R5, R10–R12 |
+| Ride | `Ride`, `RideOffer` | 15 — R1–R9, R13, R15–R19 | 3 — R10–R12 |
 | Payment | `Payment` | No | 7 — P1–P7 |
 | Rating | `ratings` | D9, D11 | R11, R12 |
 | Admin | all | No | 16 — AD1–AD16 |
 
-**39 endpoints are implemented and 27 are planned.** The non-production `/dev/*`
+**40 endpoints are implemented and 26 are planned.** The non-production `/dev/*`
 controls described in [Dispatch and presence](#dispatch-and-presence) are not
 counted in the stable contract.
 
