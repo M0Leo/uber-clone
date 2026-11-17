@@ -1,7 +1,11 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { GeolocationError, getCurrentPosition } from "@/lib/geolocation"
+import {
+  GeolocationError,
+  getCurrentPosition,
+  watchPosition,
+} from "@/lib/geolocation"
 import type { MapCoordinates } from "@/lib/map-types"
 
 export type GeolocationStatus =
@@ -21,10 +25,8 @@ export interface GeolocationState {
 
 export function useGeolocation({
   enabled,
-  intervalMs = 0,
 }: {
   enabled: boolean
-  intervalMs?: number
 }): GeolocationState {
   const [coordinates, setCoordinates] = useState<MapCoordinates | null>(null)
   const [status, setStatus] = useState<GeolocationStatus>("idle")
@@ -40,59 +42,50 @@ export function useGeolocation({
     }
   }, [])
 
+  const applyPosition = useCallback((next: MapCoordinates) => {
+    if (!mounted.current) {
+      return
+    }
+
+    setCoordinates(next)
+    setUpdatedAt(new Date().toISOString())
+    setStatus("ready")
+    setError(null)
+  }, [])
+
+  const applyError = useCallback((cause: unknown) => {
+    if (!mounted.current) {
+      return
+    }
+
+    setStatus(
+      cause instanceof GeolocationError && cause.reason === "denied"
+        ? "denied"
+        : "unavailable",
+    )
+    setError(
+      cause instanceof Error
+        ? cause.message
+        : "Unable to get your location.",
+    )
+  }, [])
+
   const requestFix = useCallback(async () => {
     setStatus("locating")
 
     try {
-      const next = await getCurrentPosition()
-
-      if (!mounted.current) {
-        return
-      }
-
-      setCoordinates(next)
-      setUpdatedAt(new Date().toISOString())
-      setStatus("ready")
-      setError(null)
+      applyPosition(await getCurrentPosition())
     } catch (cause) {
-      if (!mounted.current) {
-        return
-      }
-
-      setStatus(
-        cause instanceof GeolocationError && cause.reason === "denied"
-          ? "denied"
-          : "unavailable",
-      )
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "Unable to get your location.",
-      )
+      applyError(cause)
     }
-  }, [])
+  }, [applyError, applyPosition])
 
   useEffect(() => {
     if (!enabled) {
-      setStatus("idle")
       return
     }
 
-    let timer: ReturnType<typeof setInterval> | undefined
-    const poll = () => {
-      if (document.hidden) {
-        return
-      }
-
-      void requestFix()
-    }
-
-    void requestFix()
-
-    if (intervalMs > 0) {
-      timer = setInterval(poll, intervalMs)
-    }
-
+    const clearWatch = watchPosition(applyPosition, applyError)
     const onVisibilityChange = () => {
       if (!document.hidden) {
         void requestFix()
@@ -102,17 +95,20 @@ export function useGeolocation({
     document.addEventListener("visibilitychange", onVisibilityChange)
 
     return () => {
-      if (timer) {
-        clearInterval(timer)
-      }
-
+      clearWatch()
       document.removeEventListener("visibilitychange", onVisibilityChange)
     }
-  }, [enabled, intervalMs, requestFix])
+  }, [enabled, applyError, applyPosition, requestFix])
 
   const refresh = useCallback(() => {
     void requestFix()
   }, [requestFix])
 
-  return { coordinates, status, error, updatedAt, refresh }
+  return {
+    coordinates,
+    status: !enabled ? "idle" : status === "idle" ? "locating" : status,
+    error: enabled ? error : null,
+    updatedAt,
+    refresh,
+  }
 }

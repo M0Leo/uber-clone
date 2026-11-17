@@ -2,6 +2,12 @@ import type { MapCoordinates } from "./map-types"
 
 export type GeolocationFailureReason = "denied" | "unavailable"
 
+const POSITION_OPTIONS: PositionOptions = {
+  enableHighAccuracy: true,
+  timeout: 15_000,
+  maximumAge: 5_000,
+}
+
 export class GeolocationError extends Error {
   readonly reason: GeolocationFailureReason
   readonly code: number
@@ -34,38 +40,60 @@ export function geolocationErrorMessage(code: number): string {
   return "Unable to get your location."
 }
 
+function toCoordinates(position: GeolocationPosition): MapCoordinates {
+  return {
+    latitude: position.coords.latitude,
+    longitude: position.coords.longitude,
+  }
+}
+
+function toGeolocationError(error: GeolocationPositionError): GeolocationError {
+  return new GeolocationError(
+    geolocationErrorMessage(error.code),
+    error.code === 1 ? "denied" : "unavailable",
+    error.code,
+  )
+}
+
+function unavailableError(): GeolocationError {
+  return new GeolocationError(
+    "Location is not available on this device.",
+    "unavailable",
+  )
+}
+
 export function getCurrentPosition(): Promise<MapCoordinates> {
   if (typeof navigator === "undefined" || !navigator.geolocation) {
-    return Promise.reject(
-      new GeolocationError(
-        "Location is not available on this device.",
-        "unavailable",
-      ),
-    )
+    return Promise.reject(unavailableError())
   }
 
   return new Promise((resolve, reject) => {
     navigator.geolocation.getCurrentPosition(
-      (position) => {
-        resolve({
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
-        })
-      },
-      (error) => {
-        reject(
-          new GeolocationError(
-            geolocationErrorMessage(error.code),
-            error.code === 1 ? "denied" : "unavailable",
-            error.code,
-          ),
-        )
-      },
-      {
-        enableHighAccuracy: true,
-        timeout: 15_000,
-        maximumAge: 5_000,
-      },
+      (position) => resolve(toCoordinates(position)),
+      (error) => reject(toGeolocationError(error)),
+      POSITION_OPTIONS,
     )
   })
+}
+
+export function watchPosition(
+  onPosition: (coordinates: MapCoordinates) => void,
+  onError: (error: GeolocationError) => void,
+): () => void {
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.geolocation ||
+    typeof navigator.geolocation.watchPosition !== "function"
+  ) {
+    onError(unavailableError())
+    return () => {}
+  }
+
+  const watchId = navigator.geolocation.watchPosition(
+    (position) => onPosition(toCoordinates(position)),
+    (error) => onError(toGeolocationError(error)),
+    POSITION_OPTIONS,
+  )
+
+  return () => navigator.geolocation.clearWatch(watchId)
 }

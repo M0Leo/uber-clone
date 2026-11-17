@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import type { MapCoordinates } from "@/lib/map-types"
 import { driversApi } from "@/lib/drivers-api"
 import { useAuthStore } from "@/stores/auth-store"
@@ -66,54 +66,85 @@ export function useDriverLocationPublisher({
   mode: DriverLocationMode
   locate: boolean
 }): DriverLocationState {
-  const intervalMs = mode === "off" ? 0 : SHARE_INTERVAL_MS[mode]
-  const geolocation = useGeolocation({ enabled: locate, intervalMs })
+  const geolocation = useGeolocation({ enabled: locate })
   const { mutate: shareLocation } = useUpdateDriverLocation()
   const heartbeatError = useDriverHeartbeat(mode !== "off")
   const lastAttemptAt = useRef(0)
+  const latestCoordinates = useRef<MapCoordinates | null>(null)
+  const nextShareTimer = useRef<number | undefined>(undefined)
+  const shareLatestRef = useRef<(force?: boolean) => void>(() => {})
   const [lastSharedAt, setLastSharedAt] = useState<string | null>(null)
   const [shareError, setShareError] = useState<string | null>(null)
 
+  const shareLatest = useCallback(
+    (force = false) => {
+      if (mode === "off" || !latestCoordinates.current) {
+        return
+      }
+
+      const now = Date.now()
+
+      if (
+        !force &&
+        lastAttemptAt.current > 0 &&
+        now - lastAttemptAt.current < SHARE_INTERVAL_MS[mode]
+      ) {
+        return
+      }
+
+      lastAttemptAt.current = now
+      window.clearTimeout(nextShareTimer.current)
+      nextShareTimer.current = window.setTimeout(() => {
+        shareLatestRef.current(true)
+      }, SHARE_INTERVAL_MS[mode])
+
+      shareLocation(
+        {
+          latitude: latestCoordinates.current.latitude,
+          longitude: latestCoordinates.current.longitude,
+        },
+        {
+          onSuccess: () => {
+            setLastSharedAt(new Date().toISOString())
+            setShareError(null)
+          },
+          onError: (error) => {
+            setShareError(
+              error instanceof Error
+                ? error.message
+                : "Unable to share your location.",
+            )
+          },
+        },
+      )
+    },
+    [mode, shareLocation],
+  )
+
   useEffect(() => {
-    if (mode === "off" || !geolocation.coordinates) {
+    shareLatestRef.current = shareLatest
+  }, [shareLatest])
+
+  useEffect(() => {
+    if (mode === "off") {
+      window.clearTimeout(nextShareTimer.current)
       return
     }
 
-    const now = Date.now()
+    shareLatest(true)
 
-    if (
-      lastAttemptAt.current > 0 &&
-      now - lastAttemptAt.current < SHARE_INTERVAL_MS[mode]
-    ) {
-      return
+    return () => {
+      window.clearTimeout(nextShareTimer.current)
     }
+  }, [mode, shareLatest])
 
-    lastAttemptAt.current = now
-    shareLocation(
-      {
-        latitude: geolocation.coordinates.latitude,
-        longitude: geolocation.coordinates.longitude,
-      },
-      {
-        onSuccess: () => {
-          setLastSharedAt(new Date().toISOString())
-          setShareError(null)
-        },
-        onError: (error) => {
-          setShareError(
-            error instanceof Error
-              ? error.message
-              : "Unable to share your location.",
-          )
-        },
-      },
-    )
-  }, [
-    mode,
-    geolocation.coordinates,
-    geolocation.updatedAt,
-    shareLocation,
-  ])
+  useEffect(() => {
+    latestCoordinates.current = geolocation.coordinates
+
+    if (geolocation.coordinates) {
+      shareLatest()
+    }
+  }, [geolocation.coordinates, shareLatest])
 
   return {
     coordinates: geolocation.coordinates,

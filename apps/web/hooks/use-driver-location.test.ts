@@ -36,6 +36,7 @@ const geolocationState = {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  vi.setSystemTime(new Date("2026-11-17T00:00:00.000Z"))
   useGeolocationMock.mockReset()
   useGeolocationMock.mockReturnValue(geolocationState)
   shareLocationMock.mockReset()
@@ -165,5 +166,178 @@ describe("useDriverLocationPublisher heartbeat", () => {
     await act(async () => {})
 
     expect(result.current.error).toBe("Signal lost")
+  })
+})
+
+describe("useDriverLocationPublisher sharing", () => {
+  it("shares the current location immediately", async () => {
+    renderHook(() =>
+      useDriverLocationPublisher({ mode: "online", locate: true })
+    )
+
+    await act(async () => {})
+
+    expect(shareLocationMock).toHaveBeenCalledTimes(1)
+    expect(shareLocationMock).toHaveBeenCalledWith(
+      { latitude: 30.0444, longitude: 31.2357 },
+      expect.anything()
+    )
+  })
+
+  it("throttles online shares to 30 seconds", async () => {
+    const { rerender } = renderHook(
+      ({ mode }: { mode: DriverLocationMode }) =>
+        useDriverLocationPublisher({ mode, locate: true }),
+      { initialProps: { mode: "online" as DriverLocationMode } }
+    )
+
+    await act(async () => {})
+    expect(shareLocationMock).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+    useGeolocationMock.mockReturnValue({
+      ...geolocationState,
+      coordinates: { latitude: 30.05, longitude: 31.25 },
+      updatedAt: "2026-11-17T00:00:05.000Z",
+    })
+    rerender({ mode: "online" })
+    await act(async () => {})
+
+    expect(shareLocationMock).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(24_000)
+    })
+    useGeolocationMock.mockReturnValue({
+      ...geolocationState,
+      coordinates: { latitude: 30.06, longitude: 31.26 },
+      updatedAt: "2026-11-17T00:00:29.000Z",
+    })
+    rerender({ mode: "online" })
+    await act(async () => {})
+
+    expect(shareLocationMock).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+
+    expect(shareLocationMock).toHaveBeenCalledTimes(2)
+    expect(shareLocationMock).toHaveBeenLastCalledWith(
+      { latitude: 30.06, longitude: 31.26 },
+      expect.anything()
+    )
+  })
+
+  it("throttles active-ride shares to 10 seconds", async () => {
+    const { rerender } = renderHook(
+      ({ mode }: { mode: DriverLocationMode }) =>
+        useDriverLocationPublisher({ mode, locate: true }),
+      { initialProps: { mode: "active" as DriverLocationMode } }
+    )
+
+    await act(async () => {})
+    expect(shareLocationMock).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+    useGeolocationMock.mockReturnValue({
+      ...geolocationState,
+      coordinates: { latitude: 30.05, longitude: 31.25 },
+      updatedAt: "2026-11-17T00:00:05.000Z",
+    })
+    rerender({ mode: "active" })
+    await act(async () => {})
+
+    expect(shareLocationMock).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+    useGeolocationMock.mockReturnValue({
+      ...geolocationState,
+      coordinates: { latitude: 30.06, longitude: 31.26 },
+      updatedAt: "2026-11-17T00:00:10.000Z",
+    })
+    rerender({ mode: "active" })
+    await act(async () => {})
+
+    expect(shareLocationMock).toHaveBeenCalledTimes(2)
+  })
+
+  it("republishes the last known location every 30 seconds while stationary", async () => {
+    renderHook(() =>
+      useDriverLocationPublisher({ mode: "online", locate: true })
+    )
+
+    await act(async () => {})
+    expect(shareLocationMock).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+    expect(shareLocationMock).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+    expect(shareLocationMock).toHaveBeenCalledTimes(3)
+  })
+
+  it("republishes the last known location every 10 seconds during an active ride", async () => {
+    renderHook(() =>
+      useDriverLocationPublisher({ mode: "active", locate: true })
+    )
+
+    await act(async () => {})
+    expect(shareLocationMock).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(shareLocationMock).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000)
+    })
+    expect(shareLocationMock).toHaveBeenCalledTimes(3)
+  })
+
+  it("does not share while offline", async () => {
+    renderHook(() =>
+      useDriverLocationPublisher({ mode: "off", locate: true })
+    )
+
+    await act(async () => {})
+
+    expect(shareLocationMock).not.toHaveBeenCalled()
+  })
+
+  it("stops sharing when the driver goes offline", async () => {
+    const { rerender } = renderHook(
+      ({ mode }: { mode: DriverLocationMode }) =>
+        useDriverLocationPublisher({ mode, locate: true }),
+      { initialProps: { mode: "online" as DriverLocationMode } }
+    )
+
+    await act(async () => {})
+    expect(shareLocationMock).toHaveBeenCalledTimes(1)
+
+    rerender({ mode: "off" })
+    useGeolocationMock.mockReturnValue({
+      ...geolocationState,
+      coordinates: { latitude: 30.05, longitude: 31.25 },
+      updatedAt: "2026-11-17T00:00:05.000Z",
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+    rerender({ mode: "off" })
+    await act(async () => {})
+
+    expect(shareLocationMock).toHaveBeenCalledTimes(1)
   })
 })
