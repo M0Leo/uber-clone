@@ -10,11 +10,13 @@ It has two parts:
   cancellation, ride details, active-ride lookup with dispatch state, rider
   ride history,
   Redis GEO sequential dispatch, the driver accept/arrive/start/complete
-  lifecycle, cash settlement on completion, rider polling of the assigned
-  driver's live location, nearby-driver visibility while matching, ride
-  ratings, and the Socket.IO realtime contract.
-- **Planned** — ride tracking/ETA, card payment processing, and administration.
-  These endpoints are the implementation backlog.
+  lifecycle, cash settlement on completion, Stripe PaymentIntents with signed
+  idempotent webhooks and a transactional outbox for post-payment jobs, rider
+  polling of the assigned driver's live location, nearby-driver visibility while
+  matching, ride ratings, and the Socket.IO realtime contract.
+- **Planned** — ride tracking/ETA, payment history/confirmation/cash
+  acknowledgement/refunds, and administration. These endpoints are the
+  implementation backlog.
 
 Each endpoint lists its role, request/response contract, state transitions, and
 any Prisma fields it needs. Schema gaps are collected in
@@ -836,8 +838,9 @@ offer is not retried for that ride. Accepting a ride marks the current offer
 
 ### `Payment`
 
-One payment record per ride (the schema does not enforce uniqueness on
-`rideId`). Captures the platform commission and driver earnings.
+One row per payment attempt. A retry keeps the failed rows and creates a new
+`Payment` with `attempt + 1`; `@@unique([rideId, attempt])` prevents duplicate
+attempts. Captures the platform commission and driver earnings.
 
 | Field | Prisma type | Constraints / default | Notes |
 | --- | --- | --- | --- |
@@ -845,6 +848,7 @@ One payment record per ride (the schema does not enforce uniqueness on
 | `rideId` | `String` | `@db.Uuid` | FK → `Ride.id` |
 | `riderId` | `String` | `@db.Uuid` | FK → `User.id` |
 | `driverId` | `String` | `@db.Uuid` | FK → `Driver.id` |
+| `attempt` | `Int` | `@default(1)` | Attempt number for this ride |
 | `amount` | `Decimal` | `@db.Decimal(10, 2)` | Total charged |
 | `currency` | `String` | `@default("EGP")` | |
 | `commission` | `Decimal` | `@db.Decimal(10, 2)` | Platform cut |
@@ -858,6 +862,11 @@ One payment record per ride (the schema does not enforce uniqueness on
 | `updatedAt` | `DateTime` | `@updatedAt` | |
 
 Relations: `ride Ride`, `rider User`, `driver Driver`.
+
+Supporting payment models: `StripeEvent` stores processed Stripe event IDs for
+idempotency; `OutboxEvent` durably queues `payment.*` jobs; `DriverEarning`,
+`PaymentReceipt`, and `Notification` are written by BullMQ workers after a
+successful payment.
 
 ---
 
@@ -1139,6 +1148,7 @@ type Payment = {
   rideId: string;
   riderId: string;
   driverId: string;
+  attempt: number;
   amount: string;
   currency: string;
   commission: string;
@@ -1215,6 +1225,10 @@ type Rating = {
 | R13 | `PATCH` | `/rides/:rideId/fare` | `RIDER` | Update the offered fare |
 | R15 | `POST` | `/rides/:rideId/decline` | `DRIVER` | Decline or expire the current ride offer |
 | R19 | `POST` | `/rides/:rideId/retry-dispatch` | `RIDER` | Force an immediate dispatch attempt |
+| P2 | `GET` | `/payments/:paymentId` | `RIDER` | Poll the authoritative payment status |
+| P3 | `POST` | `/payments` | `RIDER` | Create or reuse a Stripe PaymentIntent |
+| P7 | `POST` | `/payments/webhook` | Public | Verify and apply signed Stripe events |
+| P8 | `GET` | `/payments/pending` | `RIDER` | Find the rider's actionable Stripe payment |
 | R16 | `POST` | `/rides/:rideId/arrive` | `DRIVER` | Mark arrival at pickup |
 | R17 | `GET` | `/rides/:rideId/driver-location` | `RIDER` | Poll the assigned driver's live location |
 | R18 | `GET` | `/rides/:rideId/nearby-drivers` | `RIDER` | List available drivers near the pickup while searching |
@@ -1225,12 +1239,9 @@ type Rating = {
 | --- | --- | --- | --- | --- |
 | R10 | `GET` | `/rides/:rideId/tracking` | Participant | Driver location and ETA |
 | P1 | `GET` | `/payments` | Auth | Role-scoped payment history |
-| P2 | `GET` | `/payments/:paymentId` | Participant | Payment details |
-| P3 | `POST` | `/rides/:rideId/payment-intent` | `RIDER` | Create/reuse a Stripe PaymentIntent |
-| P4 | `POST` | `/payments/:paymentId/confirm` | `RIDER` | Confirm a Stripe payment |
+| P4 | `POST` | `/payments/:paymentId/confirm` | `RIDER` | Client-side confirmation helper |
 | P5 | `POST` | `/payments/:paymentId/cash-received` | `DRIVER` | Mark cash as collected |
 | P6 | `POST` | `/payments/:paymentId/refund` | `ADMIN` | Refund a payment |
-| P7 | `POST` | `/webhooks/stripe` | Public | Stripe webhook receiver |
 | AD1 | `GET` | `/admin/users` | `ADMIN` | List/search users |
 | AD2 | `GET` | `/admin/users/:userId` | `ADMIN` | User detail |
 | AD3 | `POST` | `/admin/users` | `ADMIN` | Create a user |
@@ -1249,7 +1260,7 @@ type Rating = {
 | AD16 | `GET` | `/admin/stats/revenue` | `ADMIN` | Revenue time series |
 
 
-**24 planned endpoints** across rides, payments, and admin.
+**21 planned endpoints** across rides, payments, and admin.
 
 ---
 
@@ -1467,8 +1478,9 @@ Earnings derived from `Payment.driverEarnings`, `commission`, and `amount`.
 
 Totals are computed from `SUCCEEDED` payments by default. Cash payments settle
 as `SUCCEEDED` when the driver completes the trip, with `processedAt` set to the
-completion time; Stripe payments remain `PENDING` until card processing is
-implemented. Payouts are not part of this contract yet.
+completion time; Stripe payments count only after the signed P7 webhook sets
+`SUCCEEDED`. Driver earnings rows are created asynchronously by the outbox
+worker. Payouts are not part of this contract yet.
 
 ---
 
@@ -1905,7 +1917,9 @@ Complete the trip and create the payment record.
   `driverEarnings = amount − commission`.
 - Cash is collected at completion, so a `CASH` payment is created as
   `SUCCEEDED` with `processedAt` equal to `completedAt`. A `STRIPE` payment is
-  created as `PENDING`; card processing and webhook capture remain planned.
+  created as attempt 1 with `status = PENDING`; the rider creates or reuses a
+  PaymentIntent with P3, and the signed P7 webhook is the only source of truth
+  for the final status.
 - Increments `Driver.totalRides` and restores
   `Driver.isAvailable = Driver.isOnline`.
 - Sets `completedAt`.
@@ -2202,9 +2216,137 @@ visible to the caller.
 
 ### Payments
 
-Payment lifecycle is driven by R8 (creation) and then by the chosen method:
-cash is acknowledged by the driver (P5); Stripe is confirmed by the client (P4)
-and reconciled by the webhook (P7).
+Stripe payments are post-ride and backend-owned. R8 creates attempt 1 as
+`PENDING`; P3 creates or reuses the PaymentIntent and returns the client secret;
+Stripe.js confirms the PaymentIntent in the browser. A successful browser
+confirmation never marks a payment `SUCCEEDED` locally — only the signed P7
+webhook may apply terminal payment transitions.
+
+Every verified webhook records its Stripe event ID in `StripeEvent` and is
+processed idempotently. State changes and outbox rows are written in one
+Postgres transaction, so a Redis/BullMQ outage cannot lose post-payment work.
+The dispatcher polls `OutboxEvent` and enqueues retryable jobs with BullMQ.
+
+#### P2 — `GET /payments/:paymentId`
+
+**Role:** Rider owner · **Status:** Implemented
+
+Poll the authoritative payment state after a client-side confirmation.
+
+**Response — `200 OK`**
+
+```json
+{
+  "payment": {
+    "id": "…",
+    "rideId": "…",
+    "riderId": "…",
+    "driverId": "…",
+    "attempt": 1,
+    "amount": "120.00",
+    "currency": "EGP",
+    "commission": "24.00",
+    "driverEarnings": "96.00",
+    "method": "STRIPE",
+    "status": "PROCESSING",
+    "stripePaymentIntentId": "pi_…",
+    "failureReason": null,
+    "processedAt": null,
+    "createdAt": "…",
+    "updatedAt": "…"
+  }
+}
+```
+
+**Errors:** `400` for a malformed UUID; `404 PAYMENT_NOT_FOUND` when the caller
+does not own the payment.
+
+---
+
+#### P3 — `POST /payments`
+
+**Role:** Rider owner · **Status:** Implemented
+
+Create or reuse the Stripe PaymentIntent for a completed, unpaid STRIPE ride.
+The ride ID is sent in the body; the rider comes from the access token.
+
+**Request body**
+
+| Field | Type | Required | Rules |
+| --- | --- | --- | --- |
+| `rideId` | string | Yes | UUID of a `COMPLETED` ride owned by the caller with `paymentMethod = STRIPE` |
+
+**Rules**
+
+- A missing payment creates attempt 1. A `FAILED` or `CANCELLED` latest payment
+  creates a new row with `attempt + 1`; previous attempts are preserved.
+- A `PENDING` or `PROCESSING` payment reuses its existing PaymentIntent. Stripe
+  calls use the idempotency key `<rideId>:<attempt>`.
+- Paid/refunded payments are rejected. All state transitions remain backend-only.
+
+**Response — `201 Created`**
+
+```json
+{
+  "paymentId": "…",
+  "rideId": "…",
+  "attempt": 1,
+  "amount": "120.00",
+  "currency": "EGP",
+  "status": "PENDING",
+  "clientSecret": "pi_…_secret_…",
+  "publishableKey": "pk_test_…"
+}
+```
+
+**Errors:** `400` for an invalid body; `403` without the `RIDER` role;
+`409 PAYMENT_NOT_ALLOWED`; `500 STRIPE_NOT_CONFIGURED` when the publishable key
+is missing; `502 STRIPE_CLIENT_SECRET_MISSING` if Stripe omits the secret.
+
+---
+
+#### P7 — `POST /payments/webhook`
+
+**Role:** Public · **Status:** Implemented
+
+Signed Stripe webhook receiver. There is no Bearer token; the raw request body is
+verified with `stripe.webhooks.constructEvent` using `Stripe-Signature` and
+`STRIPE_WEBHOOK_SECRET`. Nest is bootstrapped with `rawBody: true` for this route.
+
+**Handled events**
+
+- `payment_intent.processing` → `PROCESSING`
+- `payment_intent.succeeded` → `SUCCEEDED` plus `processedAt`
+- `payment_intent.payment_failed` → `FAILED` plus `failureReason`
+- `payment_intent.canceled` → `CANCELLED`
+- `charge.refunded` → `REFUNDED` or `PARTIALLY_REFUNDED`
+
+**Side effects**
+
+- `SUCCEEDED` enqueues `payment.earnings`, `payment.receipt`,
+  `payment.notify.rider`, and `payment.notify.driver`.
+- Failure/cancellation enqueues `payment.notify.rider-failed`.
+- Each job is idempotent and retried by BullMQ; outbox events are marked
+  `PUBLISHED`, `PENDING` with backoff, or `FAILED` after
+  `PAYMENTS_JOB_ATTEMPTS` attempts.
+
+**Response — `200 OK`** — empty body. Repeated deliveries of the same Stripe
+event ID return `200` without reapplying side effects.
+
+**Errors:** `400` for a missing/invalid signature or malformed event payload.
+
+---
+
+#### P8 — `GET /payments/pending`
+
+**Role:** Rider owner · **Status:** Implemented
+
+Return the caller's newest actionable Stripe payment (`PENDING`, `PROCESSING`,
+`FAILED`, or `CANCELLED`) with its ride, or `{ "payment": null, "ride": null }`.
+
+**Response — `200 OK`** — `PendingPaymentResponse`.
+
+---
 
 #### P1 — `GET /payments`
 
@@ -2220,57 +2362,14 @@ earned; admins see all.
 
 ---
 
-#### P2 — `GET /payments/:paymentId`
-
-**Role:** Participant or `ADMIN` · **Status:** Planned
-
-**Response — `200 OK`** — `Payment`.
-
-**Errors:** `404` if the caller is not a participant.
-
----
-
-#### P3 — `POST /rides/:rideId/payment-intent`
-
-**Role:** Rider owner · **Status:** Planned
-
-Create or reuse the Stripe PaymentIntent for a completed, unpaid ride.
-
-**Rules**
-
-- Ride must be `COMPLETED`, belong to the caller, and use `method = STRIPE`.
-- Payment must not already be `SUCCEEDED`, `REFUNDED`, or
-  `PARTIALLY_REFUNDED`.
-- If a `PENDING`/`PROCESSING` intent already exists, return it instead of
-  creating a duplicate (and honour `Idempotency-Key`).
-
-**Response — `200 OK`**
-
-```json
-{
-  "paymentId": "…",
-  "stripePaymentIntentId": "pi_…",
-  "clientSecret": "pi_…_secret_…",
-  "amount": "96.00",
-  "currency": "EGP",
-  "status": "PROCESSING"
-}
-```
-
-**Errors:** `409 PAYMENT_NOT_PAYABLE`; `503` if Stripe is unavailable.
-
----
-
 #### P4 — `POST /payments/:paymentId/confirm`
 
 **Role:** Rider owner · **Status:** Planned
 
-Verify the PaymentIntent with Stripe and update local state. The webhook remains
-authoritative; this endpoint makes the client feel immediate.
+Optional client-side verification helper. It must not bypass P7: webhook events
+remain the only authoritative source for terminal payment state.
 
 **Response — `200 OK`** — `Payment`.
-
-**Errors:** `409 PAYMENT_NOT_CONFIRMABLE`; `502` if Stripe cannot be reached.
 
 ---
 
@@ -2278,7 +2377,7 @@ authoritative; this endpoint makes the client feel immediate.
 
 **Role:** Assigned driver · **Status:** Planned
 
-Mark a cash payment as collected.
+Explicit cash acknowledgement. Cash is currently marked `SUCCEEDED` at R8.
 
 **Rules:** method must be `CASH`; payment must be `PENDING`/`PROCESSING`; ride
 must be `COMPLETED`; caller must be the assigned driver.
@@ -2287,15 +2386,14 @@ must be `COMPLETED`; caller must be the assigned driver.
 
 **Response — `200 OK`** — `Payment`.
 
-**Errors:** `409 PAYMENT_NOT_PAYABLE`, `409 PAYMENT_NOT_CONFIRMABLE`.
-
 ---
 
 #### P6 — `POST /payments/:paymentId/refund`
 
 **Role:** `ADMIN` · **Status:** Planned
 
-Refund a successful payment, in full or in part.
+Refund a successful payment, in full or in part. P7 already handles Stripe
+`charge.refunded` events when refunds are initiated outside this API.
 
 **Request body**
 
@@ -2310,32 +2408,6 @@ sets `PARTIALLY_REFUNDED`; a full refund sets `REFUNDED`. Requires a
 `refundedAmount` field to track partials accurately.
 
 **Response — `200 OK`** — `Payment`.
-
-**Errors:** `409 PAYMENT_NOT_REFUNDABLE`; `502` if Stripe fails.
-
----
-
-#### P7 — `POST /webhooks/stripe`
-
-**Role:** Public · **Status:** Planned
-
-Stripe webhook receiver. Not authenticated with a Bearer token; instead the
-`Stripe-Signature` header is verified against `STRIPE_WEBHOOK_SECRET`.
-
-**Handled events**
-
-- `payment_intent.processing` → `PROCESSING`
-- `payment_intent.succeeded` → `SUCCEEDED`, `processedAt`
-- `payment_intent.payment_failed` → `FAILED`, `failureReason`
-- `payment_intent.canceled` → `CANCELLED`
-- `charge.refunded` → `REFUNDED` or `PARTIALLY_REFUNDED`
-
-**Response — `200 OK`** — `{ "received": true }`. Handlers must be idempotent by
-Stripe event id.
-
-**Implementation note:** Nest must be created with `rawBody: true`, and this
-route must be `@Public()` and excluded from JSON body parsing for signature
-verification.
 
 ---
 
@@ -2598,18 +2670,27 @@ conditional update; a lost race returns `409`.
 
 ```mermaid
 stateDiagram-v2
-  [*] --> PENDING: R8 ride completed
-  PENDING --> PROCESSING: P3 Stripe intent
-  PROCESSING --> SUCCEEDED: P4/P7 confirmed
-  PROCESSING --> FAILED: P7 failure
-  PENDING --> SUCCEEDED: P5 cash received
-  PENDING --> CANCELLED: ride/payment cancelled
-  PROCESSING --> CANCELLED: intent cancelled
-  SUCCEEDED --> PARTIALLY_REFUNDED: P6 partial refund
-  SUCCEEDED --> REFUNDED: P6 full refund
-  PARTIALLY_REFUNDED --> REFUNDED: P6 remaining refund
-  FAILED --> PROCESSING: retry intent
+  [*] --> PENDING: R8 STRIPE ride completed
+  [*] --> SUCCEEDED: R8 CASH ride completed
+  PENDING --> PROCESSING: P7 payment_intent.processing
+  PENDING --> SUCCEEDED: P7 payment_intent.succeeded
+  PENDING --> FAILED: P7 payment_intent.payment_failed
+  PENDING --> CANCELLED: P7 payment_intent.canceled
+  PROCESSING --> SUCCEEDED: P7 payment_intent.succeeded
+  PROCESSING --> FAILED: P7 payment_intent.payment_failed
+  PROCESSING --> CANCELLED: P7 payment_intent.canceled
+  FAILED --> SUCCEEDED: late P7 success
+  FAILED --> CANCELLED: late P7 cancellation
+  CANCELLED --> SUCCEEDED: late P7 success
+  SUCCEEDED --> PARTIALLY_REFUNDED: P6 / P7 partial charge.refunded
+  SUCCEEDED --> REFUNDED: P6 / P7 full charge.refunded
+  PARTIALLY_REFUNDED --> REFUNDED: P6 / P7 remaining charge.refunded
+  REFUNDED --> [*]
 ```
+
+A client-side success from Stripe.js only triggers a refetch through P2/P8. Retry
+from `FAILED` or `CANCELLED` creates a new `Payment` row via P3; the old attempt
+is kept as history.
 
 #### Cross-resource side effects
 
@@ -2621,6 +2702,9 @@ stateDiagram-v2
 | R16 arrive | Set `Ride.arrivedAt` once; no driver state change |
 | R7 start | `startedAt`; requires `arrivedAt`; no driver state change |
 | R8 complete | `actualDistance`, `actualDuration`, `finalFare`, `completedAt`; `Driver.totalRides += 1`; restore `IDLE`/`OFFLINE` status; create `Payment` |
+| P3 intent | Create or reuse a Stripe PaymentIntent; store `stripePaymentIntentId`; return `clientSecret` and `publishableKey` |
+| P7 webhook | Record `StripeEvent`, apply the guarded status transition, write matching `OutboxEvent` rows in the same transaction, emit `paymentUpdated` |
+| Outbox worker | Create `DriverEarning`, `PaymentReceipt`, and `Notification` rows; retry failures with exponential backoff |
 | R9 cancel/release | `cancelledAt`/`cancellationReason` or re-dispatch; resolve open offer; re-idle the driver |
 | R19 force search | Clear `dispatchExhaustedAt`; emit `ride:searching`; dispatch again |
 | R11 rating | Insert `ratings`; recompute `Driver.rating`; mirror `Ride.rating`/`feedback` |
@@ -2655,6 +2739,7 @@ or lifecycle transition fail.
 | `offer:closed` | `driver:<driverId>` | `{ rideId, reason }` | The offer is rejected, expired, fare-changed, ride-cancelled, or the driver went offline |
 | `ride:searching` | `rider:<userId>` | `{ rideId }` | R19 force-search starts (initial dispatch emits no event) |
 | `ride:updated` | `rider:<userId>` and assigned `driver:<driverId>` | `{ rideId, status }` | Ride status changes (accept/cancel/complete) |
+| `payment:updated` | `rider:<riderId>` and assigned `driver:<driverId>` | `{ paymentId, rideId, status }` | P7 applies a payment status transition |
 
 `offer:closed.reason` is one of `REJECTED`, `EXPIRED`, `FARE_CHANGED`,
 `RIDE_CANCELLED`, or `DRIVER_OFFLINE`. `ride:updated.status` is one of the five
@@ -2685,6 +2770,9 @@ or lifecycle transition fail.
   driver.
 - `GET /rides/active` recovers missed `ride:updated` and `ride:searching`
   events and exposes `dispatchState`.
+- `GET /payments/pending` and `GET /payments/:id` recover missed
+  `payment:updated` events; the web app also polls P2 while status is
+  `PENDING`/`PROCESSING`.
 - R18 and the driver ride-request list remain polling fallbacks. R10 live
   tracking is still planned; use R17 for the assigned driver's location.
 
@@ -2702,7 +2790,10 @@ migration (`20261105000000_add_driver_offers_and_arrival`) adds
 dispatch migration (`20261116000000_simplify_dispatch`) removes the `City`
 table and all `cityId` columns, adds `Driver.lastHeartbeatAt`, keeps the
 partial unique indexes, and changes the driver index to
-`(status, lastHeartbeatAt)`.
+`(status, lastHeartbeatAt)`. The Stripe payments migration
+(`20261118000000_add_stripe_payments`) adds `Payment.attempt`,
+`StripeEvent`, `OutboxEvent`, `DriverEarning`, `PaymentReceipt`, and
+`Notification`.
 
 The remaining gaps below are target-contract work, not current dispatch
 requirements. D6 and R18 still use a bounding-box prefilter; dispatch itself
@@ -2716,7 +2807,6 @@ uses the global Redis GEO index and a 3 km radius.
 | `Ride.cancelledBy` enum (`RIDER`, `DRIVER`, `ADMIN`, `SYSTEM`) | Distinguish cancellation actors | R9, AD12 | Recommended |
 | `Ride.cancellationFee Decimal?` | Supports cancellation fees if the policy includes them | R9 | Recommended |
 | `RideEvent` / status-history table | Audit re-dispatch, force-cancel, and state changes | R9, AD12 | Recommended |
-| `StripeWebhookEvent` (`id`, `type`, `processedAt`) | Idempotent webhook processing by Stripe event id | P7 | Recommended |
 | `PasswordResetToken`, `EmailVerificationToken` | Password reset and verified email are not modeled | Deferred auth endpoints | Deferred |
 | `DriverPayout`, `LedgerEntry` | Driver payouts and settlement are out of scope for now | Deferred | Deferred |
 | `User.deletedAt` / `isActive` | Soft-delete/deactivate accounts instead of destroying ride history | Deferred admin | Deferred |
@@ -2734,7 +2824,7 @@ implementation. The current document makes the assumption noted in each row.
 | Versioning | Unprefixed paths; `/v1` can be added globally later | Adopt `/v1` before external clients? |
 | Fare calculation | Suggested fare is server-side and formula/config-driven; R2 accepts a whole-EGP rider fare from `1` to `1,000,000` | Base fare, per-km/per-minute rates, minimum fare, surge rules, and whether rider offers should be bounded around the estimate |
 | Commission | Configurable percentage; `driverEarnings = amount − commission` | Exact rate and rounding |
-| Payment capture | Payment created on completion; cash acknowledged by driver; Stripe via intent + webhook | Charge before or after the ride? Pre-authorization? |
+| Payment capture | Payment created on completion; cash succeeds immediately; Stripe is charged after the ride via P3 and finalized only by the signed P7 webhook | Charge before or after the ride? Pre-authorization? |
 | Cancellation | Riders can cancel before start; drivers release for re-dispatch; admins force-cancel | Fees, grace periods, driver penalties |
 | Request expiry | `CANCELLED` with `NO_DRIVER_FOUND` after 300 seconds | Use `EXPIRED` status instead? (The DB enum already contains it.) |
 | Driver approval | Only vehicle approval is modeled | Add driver background-check/approval status? |
@@ -2756,11 +2846,11 @@ implementation. The current document makes the assumption noted in each row.
 | Driver | `Driver` | 13 — D1–D13 | — |
 | Vehicle | `Vehicle` | 4 — V1–V4 | — |
 | Ride | `Ride`, `RideOffer` | 17 — R1–R9, R11–R13, R15–R19 | 1 — R10 |
-| Payment | `Payment` | No | 7 — P1–P7 |
+| Payment | `Payment`, `StripeEvent`, `OutboxEvent`, `DriverEarning`, `PaymentReceipt`, `Notification` | 4 — P2, P3, P7, P8 | 4 — P1, P4–P6 |
 | Rating | `ratings` | D9, D11, R11, R12 | — |
 | Admin | all | No | 16 — AD1–AD16 |
 
-**42 endpoints are implemented and 24 are planned.** The non-production `/dev/*`
+**46 endpoints are implemented and 21 are planned.** The non-production `/dev/*`
 controls described in [Dispatch and presence](#dispatch-and-presence) are not
 counted in the stable contract.
 
@@ -2773,8 +2863,10 @@ Supporting pieces that already exist for future routes:
   `400` responses.
 - `PrismaService` — global module, connects with the `pg` adapter.
 - `@CurrentUser()` — injects `{ id, email, role }` from the access token.
-- Jest + ts-jest — driver and vehicle service unit tests with a mocked Prisma
-  client.
+- Stripe webhook verification + transactional outbox — verified events become
+  guarded payment transitions and retryable BullMQ jobs.
+- Jest + ts-jest — driver, dispatch, and payment service unit tests with mocked
+  Prisma/Stripe clients.
 
 When adding routes for the remaining resources, keep the existing conventions:
 `@Controller("<resource>")`, Zod schemas per DTO, `PublicUser`-style explicit
@@ -2803,13 +2895,16 @@ Loaded from `apps/api/.env` (see [`apps/api/.env.example`](../apps/api/.env.exam
 Prisma CLI configuration lives in `apps/api/prisma7.config.ts`; it reads
 `DATABASE_URL` via `dotenv/config`.
 
-Additional configuration for the target contract (the ride-pricing and routing
-rows are live; the rest remain future settings):
+Additional configuration (ride pricing, routing, and Stripe rows are live; the
+remaining rows are future settings):
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `STRIPE_SECRET_KEY` | For card payments | — | Stripe server key |
-| `STRIPE_WEBHOOK_SECRET` | For card payments | — | Verifies `Stripe-Signature` on P7 |
+| `STRIPE_SECRET_KEY` | For Stripe rides | — | Stripe server key for PaymentIntents and webhook verification |
+| `STRIPE_WEBHOOK_SECRET` | For Stripe rides | — | Verifies `Stripe-Signature` on P7 |
+| `STRIPE_PUBLISHABLE_KEY` | For Stripe rides | — | Returned by P3 so the web app can mount Stripe.js / Payment Element |
+| `PAYMENTS_OUTBOX_POLL_MS` | No | `1000` | Interval between outbox dispatcher batches |
+| `PAYMENTS_JOB_ATTEMPTS` | No | `5` | Maximum BullMQ attempts for post-payment jobs |
 | `COMMISSION_RATE` | No | `0.20` | Platform share of each fare |
 | `BASE_FARE` | No | `10.00` | Pricing: fixed pickup fee |
 | `PER_KM_RATE` | No | `7.00` | Pricing: distance component |
@@ -2828,6 +2923,13 @@ rows are live; the rest remain future settings):
 
 The default `ROUTING_BASE_URL` is the public OSRM demo service. Set a
 self-hosted or commercial OSRM endpoint for production use.
+
+For Stripe, point the webhook endpoint at `POST https://<api-host>/payments/webhook`
+and subscribe to `payment_intent.processing`, `payment_intent.succeeded`,
+`payment_intent.payment_failed`, `payment_intent.canceled`, and
+`charge.refunded`. Stripe must be able to reach the endpoint publicly; the raw
+body is required for signature verification. BullMQ uses `REDIS_URL` and the
+`post-payment` queue.
 
 Dispatch radius (3 km), candidate cap (25), offer TTL (15 s), heartbeat
 freshness (30 s), heartbeat interval (10 s), scheduler tick (1 s), and heartbeat
@@ -2877,6 +2979,11 @@ for the driver ride-request listing, not the dispatch offer rule.
   Redis returns, and the scheduler rebuilds GEO membership from Postgres.
 - **Logout is not instantaneous for access tokens.** Only the refresh token is
   revoked; an access token remains valid until it expires.
+- **Stripe credentials and webhook delivery are deployment concerns.** The code
+  is implemented, but test keys, a webhook signing secret, and a publicly
+  reachable `/payments/webhook` endpoint must be configured before live card
+  payments can complete. Until P7 delivers a terminal event, payments stay
+  `PENDING`/`PROCESSING`.
 - **No rate limiting or CSRF protection** is configured. The refresh cookie is
   `SameSite=Lax`, which mitigates cross-site POSTs but does not replace CSRF
   protection if the API is served cross-site.

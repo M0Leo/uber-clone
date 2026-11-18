@@ -9,15 +9,22 @@ info:
       (D1-D13), vehicle management (V1-V4), global Redis GEO sequential
       dispatch, rider booking, details, history, and ratings (R1-R5, R11-R12),
       the driver accept/arrive/start/complete lifecycle with cash settlement,
-      rider live-location polling (R6-R9, R13, R15-R19), and the Socket.IO
-      `/realtime` namespace with REST polling fallbacks.
-    - **Planned:** ETA tracking (R10), card payments (P1-P7), and
-      administration (AD1-AD16).
+      rider live-location polling (R6-R9, R13, R15-R19), Stripe PaymentIntents
+      with signed idempotent webhooks and outbox-backed post-payment jobs
+      (P2, P3, P7, P8), and the Socket.IO `/realtime` namespace with REST
+      polling fallbacks.
+    - **Planned:** ETA tracking (R10), payment history/confirmation/cash
+      acknowledgement/refunds (P1, P4-P6), and administration (AD1-AD16).
 
     Operations are marked with `x-implementation-status` and, where applicable,
     `x-endpoint-id` from `docs/API.md`. All protected operations use
     `Authorization: Bearer <accessToken>`. Money values are decimal strings
     such as `"42.50"`; timestamps are ISO-8601 UTC strings.
+
+    Stripe configuration: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and
+    `STRIPE_PUBLISHABLE_KEY`. The webhook endpoint is `POST /payments/webhook`;
+    outbox/job retry tuning uses `PAYMENTS_OUTBOX_POLL_MS` and
+    `PAYMENTS_JOB_ATTEMPTS`.
   contact:
     name: API Team
 servers:
@@ -35,7 +42,7 @@ tags:
   - name: Rides
     description: Fare estimates, ride requests, the ride lifecycle, tracking, and ratings.
   - name: Payments
-    description: Cash and Stripe payments, refunds, and the Stripe webhook.
+    description: Stripe PaymentIntents, payment status polling, signed webhooks, and planned payment administration.
   - name: Admin
     description: User, driver, vehicle, ride, payment, and statistics administration.
 security:
@@ -1400,7 +1407,8 @@ paths:
         recorded for reporting. Creates the payment record, increments the
         driver's total rides, and restores availability. Cash payments are
         settled as `SUCCEEDED` with `processedAt` set to the completion time;
-        Stripe payments remain `PENDING` until card processing is implemented.
+        STRIPE payments are created as attempt 1 with `PENDING` status and are
+        finalized only by the signed P7 webhook after P3 creates the intent.
       operationId: completeRide
       x-endpoint-id: R8
       x-implementation-status: implemented
@@ -1562,42 +1570,58 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
-  /rides/{rideId}/payment-intent:
+  /payments:
     post:
       tags:
         - Payments
       summary: Create or reuse a Stripe PaymentIntent (P3)
       description: |
         Creates or reuses the Stripe PaymentIntent for a completed, unpaid ride
-        whose payment method is `STRIPE`. Supports `Idempotency-Key`.
+        whose payment method is `STRIPE`. A failed or cancelled latest attempt
+        creates a new `Payment` row with `attempt + 1`; earlier attempts are
+        preserved. Stripe calls use the idempotency key `<rideId>:<attempt>`.
       operationId: createPaymentIntent
       x-endpoint-id: P3
-      x-implementation-status: planned
+      x-implementation-status: implemented
       x-required-role: RIDER
-      parameters:
-        - $ref: '#/components/parameters/RideId'
-        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePaymentRequest'
       responses:
-        '200':
-          description: PaymentIntent details.
+        '201':
+          description: PaymentIntent details for Stripe.js / Payment Element.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PaymentIntentResponse'
+                $ref: '#/components/schemas/CreatePaymentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
-        '503':
-          $ref: '#/components/responses/ServiceUnavailable'
+          description: The ride cannot be paid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
-          $ref: '#/components/responses/InternalServerError'
+          description: Stripe is not configured.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Stripe did not return a client secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
-  /payments:
     get:
       tags:
         - Payments
@@ -1643,15 +1667,40 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /payments/pending:
+    get:
+      tags:
+        - Payments
+      summary: Get the rider's pending payment (P8)
+      description: Returns the newest actionable STRIPE payment with its ride, or nulls when none exists. Actionable statuses are PENDING, PROCESSING, FAILED, and CANCELLED.
+      operationId: getPendingPayment
+      x-endpoint-id: P8
+      x-implementation-status: implemented
+      x-required-role: RIDER
+      responses:
+        '200':
+          description: Pending payment and ride, or nulls.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PendingPaymentResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /payments/{paymentId}:
     get:
       tags:
         - Payments
-      summary: Get payment details (P2)
+      summary: Poll authoritative payment status (P2)
+      description: A successful Stripe.js confirmation only triggers a refetch; only the signed webhook may apply terminal payment transitions.
       operationId: getPayment
       x-endpoint-id: P2
-      x-implementation-status: planned
-      x-required-role: Participant or ADMIN
+      x-implementation-status: implemented
+      x-required-role: RIDER owner
       parameters:
         - $ref: '#/components/parameters/PaymentId'
       responses:
@@ -1660,11 +1709,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Payment'
+                $ref: '#/components/schemas/PaymentStatusResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
-          $ref: '#/components/responses/NotFound'
+          description: Payment not found for this rider.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -1673,7 +1730,7 @@ paths:
       tags:
         - Payments
       summary: Confirm a Stripe payment (P4)
-      description: Verifies the PaymentIntent with Stripe and updates local state. The webhook remains authoritative.
+      description: Planned client-side verification helper. It must not bypass P7; signed webhook events remain the only authoritative source for terminal payment state.
       operationId: confirmPayment
       x-endpoint-id: P4
       x-implementation-status: planned
@@ -1705,7 +1762,7 @@ paths:
       tags:
         - Payments
       summary: Mark cash as received (P5)
-      description: The assigned driver confirms that a cash payment was collected.
+      description: Planned explicit cash acknowledgement. Cash currently becomes SUCCEEDED when the driver completes the ride (R8).
       operationId: markCashReceived
       x-endpoint-id: P5
       x-implementation-status: planned
@@ -1736,8 +1793,9 @@ paths:
         - Payments
       summary: Refund a payment (P6)
       description: |
-        Refunds a successful payment in full or in part. Stripe payments are
-        refunded through Stripe; cash refunds are recorded locally.
+        Planned admin-initiated refunds. Stripe payments are refunded through
+        Stripe; cash refunds are recorded locally. P7 already handles external
+        `charge.refunded` events.
       operationId: refundPayment
       x-endpoint-id: P6
       x-implementation-status: planned
@@ -1772,37 +1830,49 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
-  /webhooks/stripe:
+  /payments/webhook:
     post:
       tags:
         - Payments
       summary: Stripe webhook receiver (P7)
       description: |
         Public endpoint authenticated by the `Stripe-Signature` header, not a
-        Bearer token. Handlers must be idempotent by Stripe event id. The API
-        must be configured with `rawBody: true` for signature verification.
+        Bearer token. The raw request body is verified with
+        `stripe.webhooks.constructEvent` and `STRIPE_WEBHOOK_SECRET`; Nest is
+        bootstrapped with `rawBody: true` for this route. Stripe event IDs are
+        stored in `StripeEvent` so redelivery is a no-op.
+
+        Handled events: `payment_intent.processing`,
+        `payment_intent.succeeded`, `payment_intent.payment_failed`,
+        `payment_intent.canceled`, and `charge.refunded`. Status transitions and
+        `OutboxEvent` rows are written in one transaction. Success enqueues
+        `payment.earnings`, `payment.receipt`, `payment.notify.rider`, and
+        `payment.notify.driver`; failure/cancellation enqueues
+        `payment.notify.rider-failed`. Jobs retry with exponential backoff up to
+        `PAYMENTS_JOB_ATTEMPTS` times.
       operationId: stripeWebhook
       x-endpoint-id: P7
-      x-implementation-status: planned
+      x-implementation-status: implemented
       x-required-role: Public
       security: []
       parameters:
         - $ref: '#/components/parameters/StripeSignature'
       requestBody:
         required: true
+        description: Raw Stripe event payload; its exact shape is defined by Stripe.
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/StripeWebhookRequest'
       responses:
         '200':
-          description: Event received.
+          description: Event accepted. The response body is empty; duplicate event IDs also return 200.
+        '400':
+          description: Missing/invalid signature or malformed event payload.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/StripeWebhookResponse'
-        '400':
-          $ref: '#/components/responses/BadRequest'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalServerError'
 
@@ -2651,6 +2721,13 @@ components:
 
     PaymentStatus:
       type: string
+      description: |
+        Backend-owned lifecycle. PENDING -> PROCESSING/SUCCEEDED/FAILED/CANCELLED;
+        PROCESSING -> SUCCEEDED/FAILED/CANCELLED; FAILED -> SUCCEEDED/CANCELLED;
+        CANCELLED -> SUCCEEDED; SUCCEEDED -> REFUNDED/PARTIALLY_REFUNDED;
+        PARTIALLY_REFUNDED -> REFUNDED. REFUNDED is terminal. Only signed P7
+        webhook events apply terminal Stripe transitions; client confirmation
+        only triggers a refetch.
       enum:
         - PENDING
         - PROCESSING
@@ -3048,6 +3125,7 @@ components:
         - rideId
         - riderId
         - driverId
+        - attempt
         - amount
         - currency
         - commission
@@ -3072,10 +3150,14 @@ components:
         driverId:
           type: string
           format: uuid
+        attempt:
+          type: integer
+          minimum: 1
+          example: 1
         amount:
           type: string
           pattern: '^\d+\.\d{2}$'
-          example: '96.00'
+          example: '120.00'
         currency:
           type: string
           example: EGP
@@ -3589,48 +3671,83 @@ components:
           minimum: 0
           example: 4
 
-    PaymentIntentResponse:
+    CreatePaymentRequest:
+      type: object
+      required:
+        - rideId
+      properties:
+        rideId:
+          type: string
+          format: uuid
+          description: UUID of a COMPLETED ride owned by the caller with paymentMethod STRIPE.
+
+    CreatePaymentResponse:
       type: object
       required:
         - paymentId
-        - stripePaymentIntentId
-        - clientSecret
+        - rideId
+        - attempt
         - amount
         - currency
         - status
+        - clientSecret
+        - publishableKey
       properties:
         paymentId:
           type: string
           format: uuid
-        stripePaymentIntentId:
+        rideId:
           type: string
-          example: pi_3abc123
-        clientSecret:
-          type: string
-          example: pi_3abc123_secret_xyz
+          format: uuid
+        attempt:
+          type: integer
+          minimum: 1
+          example: 1
         amount:
           type: string
           pattern: '^\d+\.\d{2}$'
-          example: '96.00'
+          example: '120.00'
         currency:
           type: string
           example: EGP
         status:
           $ref: '#/components/schemas/PaymentStatus'
+        clientSecret:
+          type: string
+          description: Stripe PaymentIntent client secret for Payment Element confirmation.
+          example: pi_3abc123_secret_xyz
+        publishableKey:
+          type: string
+          description: Stripe publishable key returned from server configuration.
+          example: pk_test_123
+
+    PaymentStatusResponse:
+      type: object
+      required:
+        - payment
+      properties:
+        payment:
+          $ref: '#/components/schemas/Payment'
+
+    PendingPaymentResponse:
+      type: object
+      required:
+        - payment
+        - ride
+      properties:
+        payment:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/Payment'
+        ride:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/Ride'
 
     StripeWebhookRequest:
       type: object
       description: Raw Stripe event payload. The exact shape is defined by Stripe.
       additionalProperties: true
-
-    StripeWebhookResponse:
-      type: object
-      required:
-        - received
-      properties:
-        received:
-          type: boolean
-          example: true
 
     AdminUserDetail:
       type: object
