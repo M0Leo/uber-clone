@@ -32,6 +32,7 @@ function createController() {
       .fn()
       .mockResolvedValue({ url: "https://connect.stripe.com/setup" }),
     getStatus: jest.fn().mockResolvedValue({
+      accountId: null,
       onboarded: false,
       chargesEnabled: false,
       payoutsEnabled: false,
@@ -89,6 +90,7 @@ describe("PaymentsController payout endpoints", () => {
     const { controller, connect } = createController();
 
     await expect(controller.getPayoutStatus(driverUser)).resolves.toEqual({
+      accountId: null,
       onboarded: false,
       chargesEnabled: false,
       payoutsEnabled: false,

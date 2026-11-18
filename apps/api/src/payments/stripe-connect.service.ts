@@ -14,6 +14,7 @@ export interface StripeConnectStatus {
 }
 
 export interface StripeConnectStatusResponse extends StripeConnectStatus {
+  accountId: string | null;
   onboarded: boolean;
 }
 
@@ -168,6 +169,7 @@ export class StripeConnectService {
     }
 
     return {
+      accountId: driver.stripeAccountId,
       ...status,
       onboarded:
         status.chargesEnabled &&

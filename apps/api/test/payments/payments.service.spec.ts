@@ -1,6 +1,7 @@
 import { ConfigService } from "@nestjs/config";
 import { Prisma } from "../../src/generated/prisma/client";
 import { PaymentsService } from "../../src/payments/payments.service";
+import type { StripeConnectService } from "../../src/payments/stripe-connect.service";
 
 jest.mock("@nestjs/config", () => ({
   ConfigService: class ConfigService {},
@@ -53,7 +54,16 @@ function rideRow(payments: ReturnType<typeof paymentRow>[] = [paymentRow()]) {
   };
 }
 
-function createService(ride: ReturnType<typeof rideRow> | null = rideRow()) {
+function createService(
+  ride: ReturnType<typeof rideRow> | null = rideRow(),
+  connectStatus = {
+    accountId: null as string | null,
+    onboarded: false,
+    chargesEnabled: false,
+    payoutsEnabled: false,
+    detailsSubmitted: false,
+  }
+) {
   const tx = {
     ride: { findFirst: jest.fn().mockResolvedValue(ride) },
     payment: {
@@ -86,13 +96,18 @@ function createService(ride: ReturnType<typeof rideRow> | null = rideRow()) {
     ),
   };
 
+  const connect = {
+    getStatus: jest.fn().mockResolvedValue(connectStatus),
+  };
+
   const service = new PaymentsService(
     prisma as never,
     stripe as never,
-    config as unknown as ConfigService
+    config as unknown as ConfigService,
+    connect as unknown as StripeConnectService
   );
 
-  return { service, tx, prisma, stripe, config };
+  return { service, tx, prisma, stripe, config, connect };
 }
 
 async function expectDomainError(
@@ -136,13 +151,45 @@ describe("PaymentsService.createIntent", () => {
     });
   });
 
+  it("routes earnings to a ready connected driver with an integer fee", async () => {
+    const { service, stripe, connect } = createService(rideRow(), {
+      onboarded: true,
+      accountId: "acct_driver",
+      chargesEnabled: true,
+      payoutsEnabled: true,
+      detailsSubmitted: true,
+    });
+
+    await service.createIntent("rider-1", "ride-1");
+
+    expect(connect.getStatus).toHaveBeenCalledWith("driver-1");
+    expect(stripe.paymentIntents.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        transfer_data: { destination: "acct_driver" },
+        application_fee_amount: 2400,
+      }),
+      { idempotencyKey: "ride-1:1" }
+    );
+  });
+
+  it("omits destination fields when the driver is not ready", async () => {
+    const { service, stripe } = createService();
+
+    await service.createIntent("rider-1", "ride-1");
+
+    const params = stripe.paymentIntents.create.mock.calls[0][0];
+    expect(params).not.toHaveProperty("transfer_data");
+    expect(params).not.toHaveProperty("application_fee_amount");
+  });
+
   it("reuses an existing PaymentIntent instead of creating another", async () => {
-    const { service, stripe, tx } = createService(
+    const { service, stripe, tx, connect } = createService(
       rideRow([paymentRow({ stripePaymentIntentId: "pi_existing" })])
     );
 
     const result = await service.createIntent("rider-1", "ride-1");
 
+    expect(connect.getStatus).not.toHaveBeenCalled();
     expect(stripe.paymentIntents.retrieve).toHaveBeenCalledWith("pi_existing");
     expect(stripe.paymentIntents.create).not.toHaveBeenCalled();
     expect(tx.payment.create).not.toHaveBeenCalled();

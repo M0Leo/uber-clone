@@ -158,6 +158,7 @@ describe("StripeConnectService", () => {
     const { service, stripe } = createService();
 
     await expect(service.getStatus("driver-1")).resolves.toEqual({
+      accountId: "acct_existing",
       onboarded: true,
       chargesEnabled: true,
       payoutsEnabled: true,
@@ -177,6 +178,7 @@ describe("StripeConnectService", () => {
     );
 
     await expect(service.getStatus("driver-1")).resolves.toEqual({
+      accountId: null,
       onboarded: true,
       chargesEnabled: true,
       payoutsEnabled: true,

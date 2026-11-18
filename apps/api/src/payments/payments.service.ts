@@ -17,6 +17,7 @@ import type {
   PendingPaymentResponse,
 } from "./payments.types";
 import { STRIPE_CLIENT } from "./stripe.provider";
+import { StripeConnectService } from "./stripe-connect.service";
 
 const RETRYABLE_STATUSES: PrismaPaymentStatus[] = ["FAILED", "CANCELLED"];
 const PAID_STATUSES: PrismaPaymentStatus[] = [
@@ -35,7 +36,8 @@ export class PaymentsService {
   constructor(
     private readonly prisma: PrismaService,
     @Inject(STRIPE_CLIENT) private readonly stripe: Stripe,
-    private readonly config: ConfigService
+    private readonly config: ConfigService,
+    private readonly stripeConnect: StripeConnectService
   ) {}
 
   async createIntent(
@@ -96,6 +98,15 @@ export class PaymentsService {
         );
         clientSecret = this.requireClientSecret(intent.client_secret);
       } else {
+        const connectStatus = await this.stripeConnect.getStatus(ride.driverId);
+        const destination =
+          connectStatus.onboarded && connectStatus.accountId
+            ? {
+                transfer_data: { destination: connectStatus.accountId },
+                application_fee_amount: this.toMinorUnits(payment.commission),
+              }
+            : {};
+
         const intent = await this.stripe.paymentIntents.create(
           {
             amount: this.toMinorUnits(payment.amount),
@@ -105,6 +116,7 @@ export class PaymentsService {
               rideId,
               attempt: String(payment.attempt),
             },
+            ...destination,
           },
           { idempotencyKey: `${rideId}:${payment.attempt}` }
         );
