@@ -2,6 +2,7 @@ import { ConfigService } from "@nestjs/config";
 import type Stripe from "stripe";
 import { Prisma } from "../../src/generated/prisma/client";
 import { StripeWebhookService } from "../../src/payments/stripe-webhook.service";
+import type { StripeConnectService } from "../../src/payments/stripe-connect.service";
 
 jest.mock("@nestjs/config", () => ({
   ConfigService: class ConfigService {},
@@ -88,20 +89,22 @@ function createService() {
     ),
   };
   const realtime = { emitPaymentUpdated: jest.fn() };
+  const connect = { syncAccount: jest.fn().mockResolvedValue(undefined) };
   const service = new StripeWebhookService(
     prisma as never,
     stripe as never,
     config as unknown as ConfigService,
-    realtime as never
+    realtime as never,
+    connect as unknown as StripeConnectService
   );
 
-  return { service, tx, stripe, realtime };
+  return { service, tx, stripe, realtime, connect };
 }
 
 function validEvent(next: Stripe.Event) {
-  const { service, stripe, tx, realtime } = createService();
+  const { service, stripe, tx, realtime, connect } = createService();
   stripe.webhooks.constructEvent.mockReturnValue(next);
-  return { service, stripe, tx, realtime };
+  return { service, stripe, tx, realtime, connect };
 }
 
 const raw = Buffer.from("{}");
@@ -118,6 +121,68 @@ describe("StripeWebhookService.handle", () => {
     });
     expect(tx.stripeEvent.create).not.toHaveBeenCalled();
     expect(tx.payment.update).not.toHaveBeenCalled();
+  });
+
+  it("syncs connected account flags from account.updated", async () => {
+    const { service, tx, connect, realtime } = validEvent(
+      event("evt_connect", "account.updated", {
+        id: "acct_1",
+        charges_enabled: true,
+        payouts_enabled: true,
+        details_submitted: true,
+      })
+    );
+
+    await service.handle(raw, "sig");
+
+    expect(tx.stripeEvent.create).toHaveBeenCalledWith({
+      data: { id: "evt_connect", type: "account.updated" },
+    });
+    expect(connect.syncAccount).toHaveBeenCalledWith("acct_1", {
+      chargesEnabled: true,
+      payoutsEnabled: true,
+      detailsSubmitted: true,
+    });
+    expect(tx.payment.update).not.toHaveBeenCalled();
+    expect(realtime.emitPaymentUpdated).not.toHaveBeenCalled();
+  });
+
+  it("ignores a redelivered account.updated event", async () => {
+    const { service, tx, connect } = validEvent(
+      event("evt_connect", "account.updated", {
+        id: "acct_1",
+        charges_enabled: true,
+        payouts_enabled: true,
+        details_submitted: true,
+      })
+    );
+    tx.stripeEvent.create.mockRejectedValue({
+      code: "P2002",
+      meta: { target: ["StripeEvent_id_key"] },
+    });
+
+    await service.handle(raw, "sig");
+
+    expect(connect.syncAccount).not.toHaveBeenCalled();
+  });
+
+  it("records account.updated for an account with no driver", async () => {
+    const { service, tx, connect } = validEvent(
+      event("evt_unknown", "account.updated", {
+        id: "acct_unknown",
+        charges_enabled: false,
+        payouts_enabled: false,
+        details_submitted: false,
+      })
+    );
+
+    await service.handle(raw, "sig");
+
+    expect(connect.syncAccount).toHaveBeenCalledWith(
+      "acct_unknown",
+      expect.objectContaining({ chargesEnabled: false })
+    );
+    expect(tx.payment.findFirst).not.toHaveBeenCalled();
   });
 
   it("marks a payment succeeded and enqueues the success outbox events", async () => {

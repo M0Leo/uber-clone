@@ -10,14 +10,25 @@ import type {
 import { PrismaService } from "../prisma/prisma.service";
 import { RealtimeGateway } from "../realtime/realtime.gateway";
 import { canTransition } from "./payment-state";
+import {
+  StripeConnectService,
+  type StripeConnectStatus,
+} from "./stripe-connect.service";
 import { STRIPE_CLIENT } from "./stripe.provider";
 
-interface EventEffect {
-  paymentId?: string;
-  intentId?: string;
-  status: PaymentStatus;
-  failureReason?: string | null;
-}
+type EventEffect =
+  | {
+      kind: "payment";
+      paymentId?: string;
+      intentId?: string;
+      status: PaymentStatus;
+      failureReason?: string | null;
+    }
+  | {
+      kind: "connect";
+      accountId: string;
+      status: StripeConnectStatus;
+    };
 
 interface TransitionResult {
   paymentId: string;
@@ -33,7 +44,8 @@ export class StripeWebhookService {
     private readonly prisma: PrismaService,
     @Inject(STRIPE_CLIENT) private readonly stripe: Stripe,
     private readonly config: ConfigService,
-    private readonly realtime: RealtimeGateway
+    private readonly realtime: RealtimeGateway,
+    private readonly stripeConnect: StripeConnectService
   ) {}
 
   async handle(rawBody: Buffer, signature: string): Promise<void> {
@@ -76,6 +88,11 @@ export class StripeWebhookService {
           return null;
         }
         throw error;
+      }
+
+      if (effect.kind === "connect") {
+        await this.stripeConnect.syncAccount(effect.accountId, effect.status);
+        return null;
       }
 
       const where: Prisma.PaymentWhereInput = { OR: [] };
@@ -134,6 +151,7 @@ export class StripeWebhookService {
       case "payment_intent.canceled": {
         const intent = event.data.object as Stripe.PaymentIntent;
         return {
+          kind: "payment",
           paymentId: this.readMetadata(intent.metadata, "paymentId"),
           intentId: intent.id,
           status:
@@ -147,6 +165,7 @@ export class StripeWebhookService {
       case "payment_intent.payment_failed": {
         const intent = event.data.object as Stripe.PaymentIntent;
         return {
+          kind: "payment",
           paymentId: this.readMetadata(intent.metadata, "paymentId"),
           intentId: intent.id,
           status: "FAILED",
@@ -161,11 +180,24 @@ export class StripeWebhookService {
             ? charge.payment_intent
             : charge.payment_intent?.id;
         return {
+          kind: "payment",
           intentId,
           status:
             charge.amount_refunded >= charge.amount
               ? "REFUNDED"
               : "PARTIALLY_REFUNDED",
+        };
+      }
+      case "account.updated": {
+        const account = event.data.object as Stripe.Account;
+        return {
+          kind: "connect",
+          accountId: account.id,
+          status: {
+            chargesEnabled: account.charges_enabled ?? false,
+            payoutsEnabled: account.payouts_enabled ?? false,
+            detailsSubmitted: account.details_submitted ?? false,
+          },
         };
       }
       default:
