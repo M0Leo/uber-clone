@@ -163,7 +163,7 @@ export class PaymentJobsProcessor implements OnModuleInit, OnModuleDestroy {
       `payment:${payment.id}:notify-driver`,
       "PAYMENT_SUCCEEDED",
       "Payment completed",
-      `Your earnings of ${payment.currency} ${payment.driverEarnings.toFixed(2)} for ride ${payment.rideId} are available.`
+      `Your earnings of ${payment.currency} ${payment.driverEarnings.toFixed(2)} for ride ${payment.rideId} were recorded.`
     );
   }
 

@@ -1961,7 +1961,9 @@ paths:
         `payment.earnings`, `payment.receipt`, `payment.notify.rider`, and
         `payment.notify.driver`; failure/cancellation enqueues
         `payment.notify.rider-failed`. Jobs retry with exponential backoff up to
-        `PAYMENTS_JOB_ATTEMPTS` times.
+        `PAYMENTS_JOB_ATTEMPTS` times. A `charge.refunded` event that arrives
+        before the local payment is `SUCCEEDED` is rejected with 503 so Stripe
+        redelivers it after the success event has applied.
       operationId: stripeWebhook
       x-endpoint-id: P7
       x-implementation-status: implemented
@@ -1987,6 +1989,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '503':
+          description: Refund event arrived before payment success; Stripe should retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /admin/users:
     get:

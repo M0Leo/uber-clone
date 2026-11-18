@@ -108,6 +108,20 @@ export class StripeWebhookService {
 
       const payment = await tx.payment.findFirst({ where });
       if (!payment || !canTransition(payment.status, effect.status)) {
+        const refundBeforeSuccess =
+          payment &&
+          (effect.status === "REFUNDED" ||
+            effect.status === "PARTIALLY_REFUNDED") &&
+          (payment.status === "PENDING" || payment.status === "PROCESSING");
+
+        if (refundBeforeSuccess) {
+          throw new DomainException(
+            503,
+            "PAYMENT_REFUND_NOT_READY",
+            "Payment has not succeeded yet; refund event will be retried"
+          );
+        }
+
         return null;
       }
 

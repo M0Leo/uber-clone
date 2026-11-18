@@ -334,4 +334,24 @@ describe("StripeWebhookService.handle", () => {
       })
     );
   });
+
+  it("defers a refund event that arrives before payment success", async () => {
+    const { service, tx, realtime } = validEvent(
+      event("evt_early_refund", "charge.refunded", {
+        id: "ch_2",
+        object: "charge",
+        payment_intent: "pi_1",
+        amount: 12000,
+        amount_refunded: 12000,
+      })
+    );
+    tx.payment.findFirst.mockResolvedValue(paymentRow({ status: "PENDING" }));
+
+    await expect(service.handle(raw, "sig")).rejects.toMatchObject({
+      response: expect.objectContaining({ code: "PAYMENT_REFUND_NOT_READY" }),
+    });
+    expect(tx.payment.update).not.toHaveBeenCalled();
+    expect(tx.outboxEvent.createMany).not.toHaveBeenCalled();
+    expect(realtime.emitPaymentUpdated).not.toHaveBeenCalled();
+  });
 });

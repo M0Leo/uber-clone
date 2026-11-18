@@ -125,7 +125,7 @@ describe("PaymentJobsProcessor", () => {
     );
   });
 
-  it("resolves the driver user before creating a driver notification", async () => {
+  it("records driver earnings without promising payout availability", async () => {
     const { processor, prisma } = createService();
 
     await processor.handle(
@@ -143,7 +143,7 @@ describe("PaymentJobsProcessor", () => {
           userId: "driver-user-1",
           type: "PAYMENT_SUCCEEDED",
           title: "Payment completed",
-          body: "Your earnings of EGP 96.00 for ride ride-1 are available.",
+          body: "Your earnings of EGP 96.00 for ride ride-1 were recorded.",
         }),
       })
     );

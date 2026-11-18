@@ -2372,6 +2372,11 @@ verified with `stripe.webhooks.constructEvent` using `Stripe-Signature` and
 - `account.updated` → sync `chargesEnabled`, `payoutsEnabled`, and
   `detailsSubmitted` for the matching Connect account
 
+An out-of-order `charge.refunded` delivered while the local payment is still
+`PENDING` or `PROCESSING` returns `503 PAYMENT_REFUND_NOT_READY` without
+recording the event, so Stripe retries after `payment_intent.succeeded` has
+applied. This prevents skipped success side effects for refunded rides.
+
 **Side effects**
 
 - `SUCCEEDED` enqueues `payment.earnings`, `payment.receipt`,
@@ -2898,7 +2903,8 @@ partial unique indexes, and changes the driver index to
 `Notification`. The Stripe Connect migration
 (`20261119000000_add_stripe_connect`) adds `Driver.stripeAccountId` plus
 `chargesEnabled`, `payoutsEnabled`, and `detailsSubmitted` readiness flags, and a
-nullable `Payment.stripeTransferId` column for transfer references.
+nullable `Payment.stripeTransferId` column reserved for future transfer
+references; destination charges do not create a separate Transfer object.
 
 The remaining gaps below are target-contract work, not current dispatch
 requirements. D6 and R18 still use a bounding-box prefilter; dispatch itself
