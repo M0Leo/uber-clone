@@ -99,15 +99,19 @@ function createService(
   const connect = {
     getStatus: jest.fn().mockResolvedValue(connectStatus),
   };
+  const cards = {
+    getChargeCard: jest.fn().mockResolvedValue(null),
+  };
 
   const service = new PaymentsService(
     prisma as never,
     stripe as never,
     config as unknown as ConfigService,
-    connect as unknown as StripeConnectService
+    connect as unknown as StripeConnectService,
+    cards as never
   );
 
-  return { service, tx, prisma, stripe, config, connect };
+  return { service, tx, prisma, stripe, config, connect, cards };
 }
 
 async function expectDomainError(
@@ -149,6 +153,49 @@ describe("PaymentsService.createIntent", () => {
       clientSecret: "secret_1",
       publishableKey: "pk_test_123",
     });
+  });
+
+  it("charges a saved rider card off-session when one exists", async () => {
+    const { service, stripe, cards, connect } = createService(rideRow(), {
+      onboarded: true,
+      accountId: "acct_driver",
+      chargesEnabled: true,
+      payoutsEnabled: true,
+      detailsSubmitted: true,
+    });
+    cards.getChargeCard.mockResolvedValue({
+      customerId: "cus_existing",
+      paymentMethodId: "pm_1",
+    });
+
+    await service.createIntent("rider-1", "ride-1");
+
+    expect(cards.getChargeCard).toHaveBeenCalledWith("rider-1");
+    expect(stripe.paymentIntents.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customer: "cus_existing",
+        payment_method: "pm_1",
+        confirm: true,
+        off_session: true,
+        transfer_data: { destination: "acct_driver" },
+        application_fee_amount: 2400,
+      }),
+      { idempotencyKey: "ride-1:1" }
+    );
+    expect(connect.getStatus).toHaveBeenCalledWith("driver-1");
+  });
+
+  it("keeps the post-ride card form fallback when no saved card exists", async () => {
+    const { service, stripe } = createService();
+
+    await service.createIntent("rider-1", "ride-1");
+
+    const params = stripe.paymentIntents.create.mock.calls[0][0];
+    expect(params).not.toHaveProperty("customer");
+    expect(params).not.toHaveProperty("payment_method");
+    expect(params).not.toHaveProperty("confirm");
+    expect(params).not.toHaveProperty("off_session");
+    expect(params.client_secret).toBeUndefined();
   });
 
   it("routes earnings to a ready connected driver with an integer fee", async () => {
