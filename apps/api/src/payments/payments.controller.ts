@@ -2,12 +2,19 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Post,
+  RawBodyRequest,
+  Req,
 } from "@nestjs/common";
+import type { Request } from "express";
 
 import { CurrentUser } from "../auth/decorators/current-user.decorator";
+import { Public } from "../auth/decorators/public.decorator";
 import { Roles } from "../auth/decorators/roles.decorator";
 import type { AuthUser } from "../auth/types/auth-user.type";
 import { ZodValidationPipe } from "../common/pipes/zod-validation.pipe";
@@ -16,6 +23,7 @@ import {
   type CreatePaymentInput,
 } from "./dto/payment.schemas";
 import { PaymentsService } from "./payments.service";
+import { StripeWebhookService } from "./stripe-webhook.service";
 import type {
   CreatePaymentResponse,
   PendingPaymentResponse,
@@ -24,7 +32,23 @@ import type {
 
 @Controller("payments")
 export class PaymentsController {
-  constructor(private readonly paymentsService: PaymentsService) {}
+  constructor(
+    private readonly paymentsService: PaymentsService,
+    private readonly stripeWebhookService: StripeWebhookService
+  ) {}
+
+  @Post("webhook")
+  @Public()
+  @HttpCode(HttpStatus.OK)
+  handleWebhook(
+    @Req() req: RawBodyRequest<Request>,
+    @Headers("stripe-signature") signature: string
+  ): Promise<void> {
+    return this.stripeWebhookService.handle(
+      req.rawBody ?? Buffer.alloc(0),
+      signature
+    );
+  }
 
   @Post()
   @Roles("RIDER")

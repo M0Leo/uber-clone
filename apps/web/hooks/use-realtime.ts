@@ -6,6 +6,7 @@ import { REALTIME_EVENTS } from "@repo/shared"
 
 import { useRealtime } from "@/components/app/realtime-provider"
 import { driverKeys } from "@/hooks/use-driver-profile"
+import { paymentKeys } from "@/lib/payment-types"
 import { rideKeys } from "@/hooks/use-rides"
 
 export { useRealtime } from "@/components/app/realtime-provider"
@@ -45,5 +46,11 @@ export function useRideRealtimeSync() {
 
   useRealtimeEvent(REALTIME_EVENTS.rideSearching, () => {
     void queryClient.invalidateQueries({ queryKey: rideKeys.all })
+  })
+
+  useRealtimeEvent(REALTIME_EVENTS.paymentUpdated, () => {
+    void queryClient.invalidateQueries({ queryKey: paymentKeys.all })
+    void queryClient.invalidateQueries({ queryKey: rideKeys.all })
+    void queryClient.invalidateQueries({ queryKey: driverKeys.all })
   })
 }

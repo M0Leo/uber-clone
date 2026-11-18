@@ -5,6 +5,7 @@ export const REALTIME_EVENTS = {
   offerClosed: "offer:closed",
   rideSearching: "ride:searching",
   rideUpdated: "ride:updated",
+  paymentUpdated: "payment:updated",
 } as const;
 
 export interface RealtimePlace {
@@ -45,4 +46,17 @@ export interface RideSearchingPayload {
 export interface RideUpdatedPayload {
   rideId: string;
   status: "REQUESTED" | "ACCEPTED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
+}
+
+export interface PaymentUpdatedPayload {
+  paymentId: string;
+  rideId: string;
+  status:
+    | "PENDING"
+    | "PROCESSING"
+    | "SUCCEEDED"
+    | "FAILED"
+    | "CANCELLED"
+    | "REFUNDED"
+    | "PARTIALLY_REFUNDED";
 }

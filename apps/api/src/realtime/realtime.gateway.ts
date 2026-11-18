@@ -10,6 +10,7 @@ import {
 import {
   REALTIME_EVENTS,
   REALTIME_NAMESPACE,
+  type PaymentUpdatedPayload,
   type RideOfferClosedPayload,
   type RideOfferPayload,
   type RideSearchingPayload,
@@ -132,6 +133,26 @@ export class RealtimeGateway
       this.emitToRoom(
         `driver:${driverId}`,
         REALTIME_EVENTS.rideUpdated,
+        payload,
+      );
+    }
+  }
+
+  emitPaymentUpdated(
+    riderId: string,
+    driverId: string | null,
+    payload: PaymentUpdatedPayload,
+  ): void {
+    this.emitToRoom(
+      `rider:${riderId}`,
+      REALTIME_EVENTS.paymentUpdated,
+      payload,
+    );
+
+    if (driverId) {
+      this.emitToRoom(
+        `driver:${driverId}`,
+        REALTIME_EVENTS.paymentUpdated,
         payload,
       );
     }
