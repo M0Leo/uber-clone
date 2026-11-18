@@ -9,6 +9,7 @@ function createController() {
     getRide: jest.fn().mockResolvedValue({ id: "ride-1" }),
     rateRide: jest.fn().mockResolvedValue({ id: "rating-1" }),
     getRideRating: jest.fn().mockResolvedValue({ id: "rating-1" }),
+    getArrivalRoute: jest.fn().mockResolvedValue({ route: null }),
   };
 
   return {
@@ -63,5 +64,24 @@ describe("RidesController", () => {
       controller.getRideRating(user, "ride-1"),
     ).resolves.toEqual({ id: "rating-1" });
     expect(ridesService.getRideRating).toHaveBeenCalledWith(user, "ride-1");
+  });
+
+  it("delegates the arrival route to the assigned driver's service", async () => {
+    const { controller, ridesService } = createController();
+    const user = {
+      id: "driver-user-1",
+      email: "driver@example.com",
+      role: "DRIVER" as const,
+    };
+    const location = { latitude: 30, longitude: 31.2 };
+
+    await expect(
+      controller.getArrivalRoute(user, "ride-1", location),
+    ).resolves.toEqual({ route: null });
+    expect(ridesService.getArrivalRoute).toHaveBeenCalledWith(
+      "driver-user-1",
+      "ride-1",
+      location,
+    );
   });
 });

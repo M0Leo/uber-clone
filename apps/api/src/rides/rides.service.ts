@@ -31,8 +31,10 @@ import {
 } from "./pricing";
 import type {
   ActiveRideResponse,
+  ArrivalRouteResponse,
   DriverLocationResponse,
   FareEstimate,
+  MapCoordinates,
   NearbyDriversResponse,
   RideCompletionResponse,
 } from "./rides.types";
@@ -1171,6 +1173,59 @@ export class RidesService {
         updatedAt: driver.lastLocationUpdate.toISOString(),
       },
     };
+  }
+
+  async getArrivalRoute(
+    userId: string,
+    rideId: string,
+    location: MapCoordinates,
+  ): Promise<ArrivalRouteResponse> {
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+
+    if (!driver) {
+      throw new DomainException(
+        404,
+        "DRIVER_PROFILE_NOT_FOUND",
+        "Driver profile not found",
+      );
+    }
+
+    const ride = await this.prisma.ride.findFirst({
+      where: { id: rideId, driverId: driver.id },
+      select: {
+        status: true,
+        arrivedAt: true,
+        pickupLatitude: true,
+        pickupLongitude: true,
+        pickupAddress: true,
+      },
+    });
+
+    if (!ride) {
+      throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+    }
+
+    if (ride.status !== "ACCEPTED" || ride.arrivedAt) {
+      return { route: null };
+    }
+
+    const route = await this.routing.route(
+      {
+        latitude: location.latitude,
+        longitude: location.longitude,
+        address: "Driver location",
+      },
+      {
+        latitude: ride.pickupLatitude.toNumber(),
+        longitude: ride.pickupLongitude.toNumber(),
+        address: ride.pickupAddress,
+      },
+    );
+
+    return { route: route?.geometry ?? null };
   }
 
   async getNearbyDrivers(

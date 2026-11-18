@@ -39,6 +39,11 @@ export const createRideSchema = z
     path: ["dropoff"],
   });
 
+export const arrivalRouteSchema = z.object({
+  latitude: placeSchema.shape.latitude,
+  longitude: placeSchema.shape.longitude,
+});
+
 export const updateRideFareSchema = z.object({
   fare: z.number().int().min(1).max(1_000_000),
 });
@@ -85,6 +90,7 @@ export const rideHistoryQuerySchema = z.object({
 
 export type EstimateRideInput = z.infer<typeof estimateRideSchema>;
 export type CreateRideInput = z.infer<typeof createRideSchema>;
+export type ArrivalRouteInput = z.infer<typeof arrivalRouteSchema>;
 export type AcceptRideInput = z.infer<typeof acceptRideSchema>;
 export type UpdateRideFareInput = z.infer<typeof updateRideFareSchema>;
 export type CompleteRideInput = z.infer<typeof completeRideSchema>;

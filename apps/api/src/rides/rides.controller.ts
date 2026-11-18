@@ -17,6 +17,7 @@ import type { AuthUser } from "../auth/types/auth-user.type";
 import { ZodValidationPipe } from "../common/pipes/zod-validation.pipe";
 import {
   acceptRideSchema,
+  arrivalRouteSchema,
   completeRideSchema,
   createRideSchema,
   declineRideOfferSchema,
@@ -25,6 +26,7 @@ import {
   rideHistoryQuerySchema,
   updateRideFareSchema,
   type AcceptRideInput,
+  type ArrivalRouteInput,
   type CompleteRideInput,
   type CreateRideInput,
   type DeclineRideOfferInput,
@@ -36,6 +38,7 @@ import {
 import { RidesService } from "./rides.service";
 import type {
   ActiveRideResponse,
+  ArrivalRouteResponse,
   DriverLocationResponse,
   FareEstimate,
   NearbyDriversResponse,
@@ -115,6 +118,17 @@ export class RidesController {
     @Param("rideId", new ParseUUIDPipe()) rideId: string,
   ): Promise<DriverLocationResponse> {
     return this.ridesService.getDriverLocation(user.id, rideId);
+  }
+
+  @Post(":rideId/arrival-route")
+  @HttpCode(HttpStatus.OK)
+  @Roles("DRIVER")
+  getArrivalRoute(
+    @CurrentUser() user: AuthUser,
+    @Param("rideId", new ParseUUIDPipe()) rideId: string,
+    @Body(new ZodValidationPipe(arrivalRouteSchema)) dto: ArrivalRouteInput,
+  ): Promise<ArrivalRouteResponse> {
+    return this.ridesService.getArrivalRoute(user.id, rideId, dto);
   }
 
   @Get(":rideId/nearby-drivers")

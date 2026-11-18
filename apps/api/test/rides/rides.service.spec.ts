@@ -622,4 +622,96 @@ describe("RidesService", () => {
       "Rating not found",
     );
   });
+
+  it("routes from the driver's live location to pickup for an accepted ride", async () => {
+    const { service, prisma, routing } = createService();
+    const geometry = {
+      type: "LineString" as const,
+      coordinates: [
+        [31.2, 30.0],
+        [31.2357, 30.0444],
+      ],
+    };
+    prisma.driver.findUnique.mockResolvedValue({ id: "driver-1" });
+    prisma.ride.findFirst.mockResolvedValue({
+      id: "ride-1",
+      status: "ACCEPTED",
+      arrivedAt: null,
+      pickupLatitude: money("30.0444"),
+      pickupLongitude: money("31.2357"),
+      pickupAddress: "Pickup address",
+    });
+    routing.route.mockResolvedValue({
+      distanceKm: 7.5,
+      durationMin: 15,
+      geometry,
+    });
+
+    const result = await service.getArrivalRoute("user-1", "ride-1", {
+      latitude: 30,
+      longitude: 31.2,
+    });
+
+    expect(prisma.ride.findFirst).toHaveBeenCalledWith({
+      where: { id: "ride-1", driverId: "driver-1" },
+      select: {
+        status: true,
+        arrivedAt: true,
+        pickupLatitude: true,
+        pickupLongitude: true,
+        pickupAddress: true,
+      },
+    });
+    expect(routing.route).toHaveBeenCalledWith(
+      {
+        latitude: 30,
+        longitude: 31.2,
+        address: "Driver location",
+      },
+      {
+        latitude: 30.0444,
+        longitude: 31.2357,
+        address: "Pickup address",
+      },
+    );
+    expect(result).toEqual({ route: geometry });
+  });
+
+  it("rejects an arrival-route request for another driver's ride", async () => {
+    const { service, prisma, routing } = createService();
+    prisma.driver.findUnique.mockResolvedValue({ id: "driver-1" });
+    prisma.ride.findFirst.mockResolvedValue(null);
+
+    await expectDomainError(
+      service.getArrivalRoute("user-1", "ride-1", {
+        latitude: 30,
+        longitude: 31.2,
+      }),
+      404,
+      "RIDE_NOT_FOUND",
+      "Ride not found",
+    );
+    expect(routing.route).not.toHaveBeenCalled();
+  });
+
+  it("returns no arrival route once the ride is past the arrival phase", async () => {
+    const { service, prisma, routing } = createService();
+    prisma.driver.findUnique.mockResolvedValue({ id: "driver-1" });
+    prisma.ride.findFirst.mockResolvedValue({
+      id: "ride-1",
+      status: "IN_PROGRESS",
+      arrivedAt: new Date("2026-11-18T10:00:00.000Z"),
+      pickupLatitude: money("30.0444"),
+      pickupLongitude: money("31.2357"),
+      pickupAddress: "Pickup address",
+    });
+
+    await expect(
+      service.getArrivalRoute("user-1", "ride-1", {
+        latitude: 30,
+        longitude: 31.2,
+      }),
+    ).resolves.toEqual({ route: null });
+    expect(routing.route).not.toHaveBeenCalled();
+  });
 });

@@ -24,6 +24,15 @@ export interface ActiveRideResponse {
   dispatchState: DispatchState | null;
 }
 
+export interface MapCoordinates {
+  latitude: number;
+  longitude: number;
+}
+
+export interface ArrivalRouteResponse {
+  route: RouteGeometry | null;
+}
+
 export interface DriverLocation {
   latitude: number;
   longitude: number;
