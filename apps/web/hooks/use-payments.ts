@@ -26,6 +26,40 @@ export function usePendingPayment() {
   })
 }
 
+export function useSavedCard() {
+  const token = useAuthStore((state) => state.accessToken)
+
+  return useQuery({
+    queryKey: paymentKeys.card(),
+    queryFn: () => {
+      if (!token) {
+        throw new Error("Not authenticated")
+      }
+
+      return paymentsApi.savedCard(token)
+    },
+    enabled: Boolean(token),
+  })
+}
+
+export function useCreateSetupIntent() {
+  const token = useAuthStore((state) => state.accessToken)
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: () => {
+      if (!token) {
+        throw new Error("Not authenticated")
+      }
+
+      return paymentsApi.createSetupIntent(token)
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: paymentKeys.card() })
+    },
+  })
+}
+
 export function useCreatePaymentIntent() {
   const token = useAuthStore((state) => state.accessToken)
   const queryClient = useQueryClient()

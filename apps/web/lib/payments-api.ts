@@ -5,6 +5,8 @@ import type {
   PendingPaymentResponse,
   PayoutAccountResponse,
   PayoutStatusResponse,
+  SavedCardResponse,
+  SetupIntentResponse,
 } from "./payment-types"
 
 export const paymentsApi = {
@@ -18,6 +20,17 @@ export const paymentsApi = {
 
   pending(token: string) {
     return apiRequest<PendingPaymentResponse>("/payments/pending", { token })
+  },
+
+  createSetupIntent(token: string) {
+    return apiRequest<SetupIntentResponse>("/payments/setup-intent", {
+      method: "POST",
+      token,
+    })
+  },
+
+  savedCard(token: string) {
+    return apiRequest<SavedCardResponse>("/payments/card", { token })
   },
 
   get(paymentId: string, token: string) {

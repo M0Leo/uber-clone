@@ -15,6 +15,15 @@ export interface PaymentStatusResponse {
   payment: RidePayment
 }
 
+export interface SetupIntentResponse {
+  clientSecret: string
+  publishableKey: string
+}
+
+export interface SavedCardResponse {
+  card: { brand: string; last4: string } | null
+}
+
 export interface PendingPaymentResponse {
   payment: RidePayment | null
   ride: Ride | null
@@ -40,6 +49,7 @@ export const payoutKeys = {
 export const paymentKeys = {
   all: ["payments"] as const,
   pending: () => [...paymentKeys.all, "pending"] as const,
+  card: () => [...paymentKeys.all, "card"] as const,
   detail: (paymentId: string | null | undefined) =>
     [...paymentKeys.all, "detail", paymentId] as const,
 }
