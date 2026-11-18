@@ -1,0 +1,191 @@
+import { ConfigService } from "@nestjs/config";
+import { Prisma } from "../../src/generated/prisma/client";
+import { PaymentJobsProcessor } from "../../src/payments/payment-jobs.processor";
+
+jest.mock("@nestjs/config", () => ({
+  ConfigService: class ConfigService {},
+}));
+
+jest.mock("bullmq", () => ({
+  Worker: class Worker {},
+}));
+
+jest.mock("../../src/prisma/prisma.service", () => ({
+  PrismaService: class PrismaService {},
+}));
+
+const money = (value: string) => new Prisma.Decimal(value);
+
+function paymentRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "payment-1",
+    rideId: "ride-1",
+    riderId: "rider-1",
+    driverId: "driver-1",
+    attempt: 1,
+    amount: money("120.00"),
+    currency: "EGP",
+    commission: money("24.00"),
+    driverEarnings: money("96.00"),
+    method: "STRIPE",
+    status: "SUCCEEDED",
+    stripePaymentIntentId: "pi_1",
+    failureReason: null,
+    processedAt: new Date("2026-11-18T10:00:00.000Z"),
+    createdAt: new Date("2026-11-18T10:00:00.000Z"),
+    updatedAt: new Date("2026-11-18T10:00:00.000Z"),
+    ...overrides,
+  };
+}
+
+function job(name: string, data: Record<string, unknown> = {}) {
+  return { id: "job-1", name, data } as never;
+}
+
+function createService(payment = paymentRow()) {
+  const prisma = {
+    payment: { findUnique: jest.fn().mockResolvedValue(payment) },
+    driver: {
+      findUnique: jest.fn().mockResolvedValue({ userId: "driver-user-1" }),
+    },
+    driverEarning: { upsert: jest.fn().mockResolvedValue({}) },
+    paymentReceipt: { upsert: jest.fn().mockResolvedValue({}) },
+    notification: { upsert: jest.fn().mockResolvedValue({}) },
+  };
+  const config = { get: jest.fn().mockReturnValue(undefined) };
+  const processor = new PaymentJobsProcessor(
+    prisma as never,
+    config as unknown as ConfigService
+  );
+
+  return { processor, prisma };
+}
+
+describe("PaymentJobsProcessor", () => {
+  it("upserts driver earnings from the payment", async () => {
+    const { processor, prisma } = createService();
+
+    await processor.handle(job("payment.earnings", { paymentId: "payment-1" }));
+
+    expect(prisma.driverEarning.upsert).toHaveBeenCalledTimes(1);
+    const args = prisma.driverEarning.upsert.mock.calls[0][0];
+    expect(args.where).toEqual({ paymentId: "payment-1" });
+    expect(args.create).toMatchObject({
+      driverId: "driver-1",
+      paymentId: "payment-1",
+      rideId: "ride-1",
+      currency: "EGP",
+    });
+    expect(args.create.grossAmount.toFixed(2)).toBe("120.00");
+    expect(args.create.commission.toFixed(2)).toBe("24.00");
+    expect(args.create.netAmount.toFixed(2)).toBe("96.00");
+    expect(args.update).toMatchObject({
+      grossAmount: args.create.grossAmount,
+      commission: args.create.commission,
+      netAmount: args.create.netAmount,
+    });
+  });
+
+  it("upserts a rider receipt idempotently", async () => {
+    const { processor, prisma } = createService();
+
+    await processor.handle(job("payment.receipt", { paymentId: "payment-1" }));
+    await processor.handle(job("payment.receipt", { paymentId: "payment-1" }));
+
+    expect(prisma.paymentReceipt.upsert).toHaveBeenCalledTimes(2);
+    expect(prisma.paymentReceipt.upsert.mock.calls[0][0]).toMatchObject({
+      where: { paymentId: "payment-1" },
+      create: {
+        paymentId: "payment-1",
+        rideId: "ride-1",
+        riderId: "rider-1",
+        currency: "EGP",
+        payload: { paymentId: "payment-1", rideId: "ride-1" },
+      },
+    });
+  });
+
+  it("creates an idempotent rider success notification", async () => {
+    const { processor, prisma } = createService();
+
+    await processor.handle(
+      job("payment.notify.rider", { paymentId: "payment-1" })
+    );
+
+    expect(prisma.notification.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { eventKey: "payment:payment-1:notify-rider" },
+        create: expect.objectContaining({
+          userId: "rider-1",
+          type: "PAYMENT_SUCCEEDED",
+          title: "Payment received",
+          body: "We received your EGP 120.00 payment for ride ride-1.",
+        }),
+      })
+    );
+  });
+
+  it("resolves the driver user before creating a driver notification", async () => {
+    const { processor, prisma } = createService();
+
+    await processor.handle(
+      job("payment.notify.driver", { paymentId: "payment-1" })
+    );
+
+    expect(prisma.driver.findUnique).toHaveBeenCalledWith({
+      where: { id: "driver-1" },
+      select: { userId: true },
+    });
+    expect(prisma.notification.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { eventKey: "payment:payment-1:notify-driver" },
+        create: expect.objectContaining({
+          userId: "driver-user-1",
+          type: "PAYMENT_SUCCEEDED",
+          title: "Payment completed",
+          body: "Your earnings of EGP 96.00 for ride ride-1 are available.",
+        }),
+      })
+    );
+  });
+
+  it("creates a rider failure notification for failed payments", async () => {
+    const { processor, prisma } = createService(
+      paymentRow({ status: "FAILED", failureReason: "card_declined" })
+    );
+
+    await processor.handle(
+      job("payment.notify.rider-failed", { paymentId: "payment-1" })
+    );
+
+    expect(prisma.notification.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { eventKey: "payment:payment-1:notify-rider-failed" },
+        create: expect.objectContaining({
+          userId: "rider-1",
+          type: "PAYMENT_FAILED",
+          title: "Payment failed",
+          body: "We could not process your EGP 120.00 payment for ride ride-1.",
+        }),
+      })
+    );
+  });
+
+  it("ignores unknown job names", async () => {
+    const { processor, prisma } = createService();
+
+    await processor.handle(job("payment.unknown", { paymentId: "payment-1" }));
+
+    expect(prisma.payment.findUnique).not.toHaveBeenCalled();
+    expect(prisma.notification.upsert).not.toHaveBeenCalled();
+  });
+
+  it("throws when the payment for a job is missing so BullMQ can retry", async () => {
+    const { processor, prisma } = createService();
+    prisma.payment.findUnique.mockResolvedValue(null);
+
+    await expect(
+      processor.handle(job("payment.earnings", { paymentId: "payment-1" }))
+    ).rejects.toThrow("Payment payment-1 not found");
+  });
+});

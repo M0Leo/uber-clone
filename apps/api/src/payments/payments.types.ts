@@ -1,5 +1,7 @@
 import type { Payment, Ride } from "../drivers/drivers.types";
 
+export const PAYMENT_QUEUE = "PAYMENT_QUEUE";
+
 export interface CreatePaymentResponse {
   paymentId: string;
   rideId: string;
