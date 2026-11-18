@@ -44,6 +44,7 @@ export interface RidePayment {
   rideId: string
   riderId: string
   driverId: string
+  attempt: number
   amount: string
   currency: string
   commission: string

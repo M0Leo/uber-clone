@@ -85,6 +85,7 @@ export interface Payment {
   rideId: string;
   riderId: string;
   driverId: string;
+  attempt: number;
   amount: string;
   currency: string;
   commission: string;

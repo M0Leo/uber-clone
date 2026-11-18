@@ -49,6 +49,18 @@ enum PaymentStatus {
   PARTIALLY_REFUNDED
 }
 
+enum OutboxEventStatus {
+  PENDING
+  PROCESSING
+  PUBLISHED
+  FAILED
+}
+
+enum NotificationType {
+  PAYMENT_SUCCEEDED
+  PAYMENT_FAILED
+}
+
 model User {
   id                 String   @id @default(uuid()) @db.Uuid
   fullName           String
@@ -63,9 +75,11 @@ model User {
   updatedAt DateTime @updatedAt
 
   driver   Driver?
-  rides    Ride[]
-  payments Payment[]
-  ratings  ratings[]
+  rides         Ride[]
+  payments      Payment[]
+  ratings       ratings[]
+  receipts      PaymentReceipt[]
+  notifications Notification[]
 }
 
 model Driver {
@@ -88,6 +102,7 @@ model Driver {
   payments Payment[]
   ratings  ratings[]
   vehicle  Vehicle?
+  earnings DriverEarning[]
 
   @@index([status, lastHeartbeatAt])
 }
@@ -140,6 +155,7 @@ model Ride {
   offers   RideOffer[]
   payments Payment[]
   ratings  ratings[]
+  receipts PaymentReceipt[]
 
   @@index([status, pickupLatitude, pickupLongitude])
   @@index([driverId, status])
@@ -169,6 +185,8 @@ model Payment {
   riderId  String @db.Uuid
   driverId String @db.Uuid
 
+  attempt Int @default(1)
+
   amount         Decimal @db.Decimal(10, 2)
   currency       String  @default("EGP")
   commission     Decimal @db.Decimal(10, 2)
@@ -184,11 +202,13 @@ model Payment {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  ride   Ride   @relation(fields: [rideId], references: [id])
-  rider  User   @relation(fields: [riderId], references: [id])
-  driver Driver @relation(fields: [driverId], references: [id])
+  ride     Ride            @relation(fields: [rideId], references: [id])
+  rider    User            @relation(fields: [riderId], references: [id])
+  driver   Driver          @relation(fields: [driverId], references: [id])
+  earnings DriverEarning[]
+  receipts PaymentReceipt[]
 
-  @@unique([rideId])
+  @@unique([rideId, attempt])
 }
 
 model ratings {
@@ -207,6 +227,73 @@ model ratings {
 
   @@unique([rideId, riderId])
   @@index([driverId, createdAt])
+}
+
+model StripeEvent {
+  id        String   @id
+  type      String
+  createdAt DateTime @default(now())
+}
+
+model OutboxEvent {
+  id          String            @id @default(uuid()) @db.Uuid
+  eventKey    String            @unique
+  type        String
+  payload     Json
+  status      OutboxEventStatus @default(PENDING)
+  attempts    Int               @default(0)
+  availableAt DateTime          @default(now())
+  lastError   String?
+  publishedAt DateTime?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@index([status, availableAt])
+}
+
+model DriverEarning {
+  id          String   @id @default(uuid()) @db.Uuid
+  driverId    String   @db.Uuid
+  paymentId   String   @unique @db.Uuid
+  rideId      String   @unique @db.Uuid
+  grossAmount Decimal  @db.Decimal(10, 2)
+  commission  Decimal  @db.Decimal(10, 2)
+  netAmount   Decimal  @db.Decimal(10, 2)
+  currency    String
+  createdAt   DateTime @default(now())
+
+  driver  Driver  @relation(fields: [driverId], references: [id])
+  payment Payment @relation(fields: [paymentId], references: [id])
+}
+
+model PaymentReceipt {
+  id        String   @id @default(uuid()) @db.Uuid
+  paymentId String   @unique @db.Uuid
+  rideId    String   @db.Uuid
+  riderId   String   @db.Uuid
+  amount    Decimal  @db.Decimal(10, 2)
+  currency  String
+  payload   Json
+  issuedAt  DateTime @default(now())
+
+  payment Payment @relation(fields: [paymentId], references: [id])
+  ride    Ride    @relation(fields: [rideId], references: [id])
+  rider   User    @relation(fields: [riderId], references: [id])
+}
+
+model Notification {
+  id        String          @id @default(uuid()) @db.Uuid
+  eventKey  String          @unique
+  userId    String          @db.Uuid
+  type      NotificationType
+  title     String
+  body      String
+  readAt    DateTime?
+  createdAt DateTime        @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId, createdAt])
 }
 
 enum VehicleApprovalStatus {

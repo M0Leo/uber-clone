@@ -149,6 +149,7 @@ function payment(overrides: Partial<RidePayment> = {}): RidePayment {
     rideId: "ride-1",
     riderId: "rider-1",
     driverId: "driver-1",
+    attempt: 1,
     amount: "120.00",
     currency: "EGP",
     commission: "24.00",

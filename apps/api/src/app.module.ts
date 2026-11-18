@@ -8,6 +8,7 @@ import { JwtAuthGuard } from "./auth/guards/jwt-auth.guard";
 import { RolesGuard } from "./auth/guards/roles.guard";
 import { DevModule } from "./dev/dev.module";
 import { DriversModule } from "./drivers/drivers.module";
+import { PaymentsModule } from "./payments/payments.module";
 import { PrismaModule } from "./prisma/prisma.module";
 import { RidesModule } from "./rides/rides.module";
 import { UsersModule } from "./users/users.module";
@@ -30,6 +31,7 @@ import { VehiclesModule } from "./vehicles/vehicles.module";
     DriversModule,
     VehiclesModule,
     RidesModule,
+    PaymentsModule,
   ],
 })
 export class AppModule {}

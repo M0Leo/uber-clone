@@ -152,6 +152,7 @@ export function mapPayment(
     rideId: payment.rideId,
     riderId: payment.riderId,
     driverId: payment.driverId,
+    attempt: payment.attempt,
     amount: payment.amount.toFixed(2),
     currency: payment.currency,
     commission: payment.commission.toFixed(2),
