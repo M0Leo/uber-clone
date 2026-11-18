@@ -11,7 +11,8 @@ It has two parts:
   ride history,
   Redis GEO sequential dispatch, the driver accept/arrive/start/complete
   lifecycle, cash settlement on completion, Stripe PaymentIntents with signed
-  idempotent webhooks and a transactional outbox for post-payment jobs, rider
+  idempotent webhooks, destination charges to onboarded Connect drivers, a
+  transactional outbox for post-payment jobs, Connect payout onboarding, rider
   polling of the assigned driver's live location, nearby-driver visibility while
   matching, ride ratings, and the Socket.IO realtime contract.
 - **Planned** — ride tracking/ETA, payment history/confirmation/cash
@@ -1230,6 +1231,8 @@ type Rating = {
 | P3 | `POST` | `/payments` | `RIDER` | Create or reuse a Stripe PaymentIntent |
 | P7 | `POST` | `/payments/webhook` | Public | Verify and apply signed Stripe events |
 | P8 | `GET` | `/payments/pending` | `RIDER` | Find the rider's actionable Stripe payment |
+| P9 | `POST` | `/payments/payouts/account` | `DRIVER` | Create/reuse a Stripe Connect account and return an onboarding link |
+| P10 | `GET` | `/payments/payouts/status` | `DRIVER` | Read connected-account and payout readiness |
 | R16 | `POST` | `/rides/:rideId/arrive` | `DRIVER` | Mark arrival at pickup |
 | R17 | `GET` | `/rides/:rideId/driver-location` | `RIDER` | Poll the assigned driver's live location |
 | R18 | `GET` | `/rides/:rideId/nearby-drivers` | `RIDER` | List available drivers near the pickup while searching |
@@ -2325,6 +2328,10 @@ The ride ID is sent in the body; the rider comes from the access token.
 - A `PENDING` or `PROCESSING` payment reuses its existing PaymentIntent. Stripe
   calls use the idempotency key `<rideId>:<attempt>`.
 - Paid/refunded payments are rejected. All state transitions remain backend-only.
+- When the assigned driver has an onboarded Connect account, the PaymentIntent
+  uses a destination charge to that account and sets `application_fee_amount`
+  from `commission` in minor units. Without an onboarded account, the intent is
+  created normally and no payout is attempted.
 
 **Response — `201 Created`**
 
@@ -2362,6 +2369,8 @@ verified with `stripe.webhooks.constructEvent` using `Stripe-Signature` and
 - `payment_intent.payment_failed` → `FAILED` plus `failureReason`
 - `payment_intent.canceled` → `CANCELLED`
 - `charge.refunded` → `REFUNDED` or `PARTIALLY_REFUNDED`
+- `account.updated` → sync `chargesEnabled`, `payoutsEnabled`, and
+  `detailsSubmitted` for the matching Connect account
 
 **Side effects**
 
@@ -2387,6 +2396,57 @@ Return the caller's newest actionable Stripe payment (`PENDING`, `PROCESSING`,
 `FAILED`, or `CANCELLED`) with its ride, or `{ "payment": null, "ride": null }`.
 
 **Response — `200 OK`** — `PendingPaymentResponse`.
+
+---
+
+#### P9 — `POST /payments/payouts/account`
+
+**Role:** `DRIVER` · **Status:** Implemented
+
+Creates or reuses a Stripe Express account for the authenticated driver, then
+returns a short-lived Stripe-hosted onboarding link. Bank details are entered
+only in Stripe's hosted form; this API never receives them. The link uses the
+configured return and refresh URLs.
+
+**Response — `200 OK`**
+
+```json
+{
+  "url": "https://connect.stripe.com/..."
+}
+```
+
+**Errors:** `401` without a token; `403` without the `DRIVER` role;
+`404 DRIVER_PROFILE_NOT_FOUND`; `500 STRIPE_CONNECT_NOT_CONFIGURED` when either
+Connect redirect URL is missing.
+
+---
+
+#### P10 — `GET /payments/payouts/status`
+
+**Role:** `DRIVER` · **Status:** Implemented
+
+Returns the driver's connected-account state. `onboarded` is true only when
+`chargesEnabled`, `payoutsEnabled`, and `detailsSubmitted` are all true. Stripe
+is queried when an account exists; a transient Stripe read failure falls back to
+the last flags synced by the `account.updated` event in P7.
+
+**Response — `200 OK`**
+
+```json
+{
+  "accountId": "acct_1AbC",
+  "onboarded": true,
+  "chargesEnabled": true,
+  "payoutsEnabled": true,
+  "detailsSubmitted": true
+}
+```
+
+`accountId` is `null` before the first onboarding link is created.
+
+**Errors:** `401` without a token; `403` without the `DRIVER` role;
+`404 DRIVER_PROFILE_NOT_FOUND`.
 
 ---
 
@@ -2835,7 +2895,10 @@ partial unique indexes, and changes the driver index to
 `(status, lastHeartbeatAt)`. The Stripe payments migration
 (`20261118000000_add_stripe_payments`) adds `Payment.attempt`,
 `StripeEvent`, `OutboxEvent`, `DriverEarning`, `PaymentReceipt`, and
-`Notification`.
+`Notification`. The Stripe Connect migration
+(`20261119000000_add_stripe_connect`) adds `Driver.stripeAccountId` plus
+`chargesEnabled`, `payoutsEnabled`, and `detailsSubmitted` readiness flags, and a
+nullable `Payment.stripeTransferId` column for transfer references.
 
 The remaining gaps below are target-contract work, not current dispatch
 requirements. D6 and R18 still use a bounding-box prefilter; dispatch itself
@@ -2850,7 +2913,7 @@ uses the global Redis GEO index and a 3 km radius.
 | `Ride.cancellationFee Decimal?` | Supports cancellation fees if the policy includes them | R9 | Recommended |
 | `RideEvent` / status-history table | Audit re-dispatch, force-cancel, and state changes | R9, AD12 | Recommended |
 | `PasswordResetToken`, `EmailVerificationToken` | Password reset and verified email are not modeled | Deferred auth endpoints | Deferred |
-| `DriverPayout`, `LedgerEntry` | Driver payouts and settlement are out of scope for now | Deferred | Deferred |
+| Internal `DriverPayout`, `LedgerEntry` | Stripe Connect handles driver payouts; an internal ledger is only needed for non-Stripe accounting | Optional | Deferred |
 | `User.deletedAt` / `isActive` | Soft-delete/deactivate accounts instead of destroying ride history | Deferred admin | Deferred |
 | `PushDevice` | Push notification registration | Deferred | Deferred |
 
@@ -2942,9 +3005,11 @@ remaining rows are future settings):
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `STRIPE_SECRET_KEY` | For Stripe rides | — | Stripe server key for PaymentIntents and webhook verification |
+| `STRIPE_SECRET_KEY` | For Stripe rides | — | Stripe server key for PaymentIntents, Connect accounts, and destination charges |
 | `STRIPE_WEBHOOK_SECRET` | For Stripe rides | — | Verifies `Stripe-Signature` on P7 |
 | `STRIPE_PUBLISHABLE_KEY` | For Stripe rides | — | Returned by P3 so the web app can mount Stripe.js / Payment Element |
+| `STRIPE_CONNECT_REFRESH_URL` | For driver payouts | — | Absolute URL Stripe uses when an onboarding link expires |
+| `STRIPE_CONNECT_RETURN_URL` | For driver payouts | — | Absolute URL Stripe redirects to after onboarding |
 | `PAYMENTS_OUTBOX_POLL_MS` | No | `1000` | Interval between outbox dispatcher batches |
 | `PAYMENTS_JOB_ATTEMPTS` | No | `5` | Maximum BullMQ attempts for post-payment jobs |
 | `COMMISSION_RATE` | No | `0.20` | Platform share of each fare |
@@ -2968,10 +3033,11 @@ self-hosted or commercial OSRM endpoint for production use.
 
 For Stripe, point the webhook endpoint at `POST https://<api-host>/payments/webhook`
 and subscribe to `payment_intent.processing`, `payment_intent.succeeded`,
-`payment_intent.payment_failed`, `payment_intent.canceled`, and
-`charge.refunded`. Stripe must be able to reach the endpoint publicly; the raw
-body is required for signature verification. BullMQ uses `REDIS_URL` and the
-`post-payment` queue.
+`payment_intent.payment_failed`, `payment_intent.canceled`, `charge.refunded`,
+and `account.updated`. Stripe must be able to reach the endpoint publicly; the
+raw body is required for signature verification. BullMQ uses `REDIS_URL` and the
+`post-payment` queue. Set `STRIPE_CONNECT_REFRESH_URL` and
+`STRIPE_CONNECT_RETURN_URL` before calling P9; both must be absolute URLs.
 
 Dispatch radius (3 km), candidate cap (25), offer TTL (15 s), heartbeat
 freshness (30 s), heartbeat interval (10 s), scheduler tick (1 s), and heartbeat

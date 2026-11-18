@@ -8,14 +8,14 @@
 
 **Tech Stack:** NestJS 11, Prisma 7, PostgreSQL, Stripe Node SDK, Stripe.js + React Stripe.js, BullMQ, ioredis, Zod, Jest, Vitest, Next.js 16.
 
-**Spec:** Requirements supplied in conversation on 2026-11-18: PaymentIntents, one Payment per ride and per attempt, client secret to Next.js, Payment Element confirmation, signed idempotent webhooks, statuses PENDING/PROCESSING/SUCCEEDED/FAILED/CANCELLED/REFUNDED, BullMQ post-payment jobs, transactional outbox, no Stripe Connect/payouts.
+**Spec:** Requirements supplied in conversation on 2026-11-18: PaymentIntents, one Payment per ride and per attempt, client secret to Next.js, Payment Element confirmation, signed idempotent webhooks, statuses PENDING/PROCESSING/SUCCEEDED/FAILED/CANCELLED/REFUNDED, BullMQ post-payment jobs, transactional outbox, no Stripe Connect/payouts in this original phase. Stripe Connect payouts were subsequently implemented in `docs/superpowers/plans/2026-11-18-stripe-connect-payouts.md`.
 
 ## Global Constraints
 
 - Keep all Stripe API calls and payment state transitions in the backend.
 - Never trust frontend success responses; only verified webhooks may mark a payment SUCCEEDED/FAILED/CANCELLED/REFUNDED.
 - Keep payment history: never overwrite or delete previous failed attempts.
-- No Stripe Connect, no driver payouts, and no destination charges in this phase.
+- Stripe Connect, driver payouts, and destination charges were originally deferred here; they are now implemented by the follow-up Stripe Connect payouts plan.
 - Keep the design extensible for future Connect by storing amounts/commission/net separately.
 - Preserve existing CASH ride completion behavior.
 - Do not commit generated files such as `apps/web/next-env.d.ts` or `.next/`.

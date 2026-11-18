@@ -10,9 +10,9 @@ info:
       dispatch, rider booking, details, history, and ratings (R1-R5, R11-R12),
       the driver accept/arrive/start/complete lifecycle with cash settlement,
       rider live-location polling (R6-R9, R13, R15-R19), Stripe PaymentIntents
-      with signed idempotent webhooks and outbox-backed post-payment jobs
-      (P2, P3, P7, P8), and the Socket.IO `/realtime` namespace with REST
-      polling fallbacks.
+      with signed idempotent webhooks, outbox-backed post-payment jobs, Connect
+      destination charges and payout onboarding/status (P2, P3, P7-P10), and the
+      Socket.IO `/realtime` namespace with REST polling fallbacks.
     - **Planned:** ETA tracking (R10), payment history/confirmation/cash
       acknowledgement/refunds (P1, P4-P6), and administration (AD1-AD16).
 
@@ -22,9 +22,10 @@ info:
     such as `"42.50"`; timestamps are ISO-8601 UTC strings.
 
     Stripe configuration: `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and
-    `STRIPE_PUBLISHABLE_KEY`. The webhook endpoint is `POST /payments/webhook`;
-    outbox/job retry tuning uses `PAYMENTS_OUTBOX_POLL_MS` and
-    `PAYMENTS_JOB_ATTEMPTS`.
+    `STRIPE_PUBLISHABLE_KEY`. Connect payouts also require
+    `STRIPE_CONNECT_REFRESH_URL` and `STRIPE_CONNECT_RETURN_URL`. The webhook
+    endpoint is `POST /payments/webhook`; outbox/job retry tuning uses
+    `PAYMENTS_OUTBOX_POLL_MS` and `PAYMENTS_JOB_ATTEMPTS`.
   contact:
     name: API Team
 servers:
@@ -42,7 +43,7 @@ tags:
   - name: Rides
     description: Fare estimates, ride requests, the ride lifecycle, tracking, and ratings.
   - name: Payments
-    description: Stripe PaymentIntents, payment status polling, signed webhooks, and planned payment administration.
+    description: Stripe PaymentIntents, Connect payouts, payment status polling, signed webhooks, and planned payment administration.
   - name: Admin
     description: User, driver, vehicle, ride, payment, and statistics administration.
 security:
@@ -1731,6 +1732,76 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /payments/payouts/account:
+    post:
+      tags:
+        - Payments
+      summary: Create a Stripe Connect onboarding link (P9)
+      description: |
+        Creates or reuses a Stripe Express account for the authenticated driver
+        and returns a short-lived Stripe-hosted onboarding URL. Bank details are
+        collected only by Stripe. Requires configured absolute return and refresh
+        URLs.
+      operationId: createPayoutAccount
+      x-endpoint-id: P9
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      responses:
+        '200':
+          description: Stripe-hosted onboarding URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayoutAccountResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Driver profile not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Stripe Connect redirect URLs are not configured.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /payments/payouts/status:
+    get:
+      tags:
+        - Payments
+      summary: Get Stripe Connect payout status (P10)
+      description: |
+        Returns the driver's connected-account state. `onboarded` is true only
+        when charges, payouts, and details are all enabled/submitted. Stripe is
+        queried when an account exists; transient failures fall back to the last
+        webhook-synced flags.
+      operationId: getPayoutStatus
+      x-endpoint-id: P10
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      responses:
+        '200':
+          description: Connected-account and payout readiness state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PayoutStatusResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Driver profile not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /payments/{paymentId}:
     get:
       tags:
@@ -1884,8 +1955,9 @@ paths:
 
         Handled events: `payment_intent.processing`,
         `payment_intent.succeeded`, `payment_intent.payment_failed`,
-        `payment_intent.canceled`, and `charge.refunded`. Status transitions and
-        `OutboxEvent` rows are written in one transaction. Success enqueues
+        `payment_intent.canceled`, `charge.refunded`, and `account.updated`.
+        Status transitions and `OutboxEvent` rows are written in one transaction.
+        Success enqueues
         `payment.earnings`, `payment.receipt`, `payment.notify.rider`, and
         `payment.notify.driver`; failure/cancellation enqueues
         `payment.notify.rider-failed`. Jobs retry with exponential backoff up to
@@ -3833,6 +3905,48 @@ components:
           nullable: true
           allOf:
             - $ref: '#/components/schemas/Ride'
+
+    PayoutAccountResponse:
+      type: object
+      required:
+        - url
+      properties:
+        url:
+          type: string
+          format: uri
+          description: Short-lived Stripe-hosted onboarding URL.
+          example: https://connect.stripe.com/...
+
+    PayoutStatusResponse:
+      type: object
+      required:
+        - accountId
+        - onboarded
+        - chargesEnabled
+        - payoutsEnabled
+        - detailsSubmitted
+      properties:
+        accountId:
+          type: string
+          nullable: true
+          description: Stripe Express account ID, or null before onboarding starts.
+          example: acct_1AbC
+        onboarded:
+          type: boolean
+          description: True when all three Stripe readiness flags are true.
+          example: true
+        chargesEnabled:
+          type: boolean
+          description: Whether Stripe allows this account to accept charges.
+          example: true
+        payoutsEnabled:
+          type: boolean
+          description: Whether Stripe allows this account to receive payouts.
+          example: true
+        detailsSubmitted:
+          type: boolean
+          description: Whether the driver completed Stripe's onboarding details.
+          example: true
 
     StripeWebhookRequest:
       type: object
