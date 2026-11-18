@@ -4,6 +4,7 @@ import { ArrowRight, CheckCircle2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { usePayoutStatus } from "@/hooks/use-payouts"
 import type { RideCompletionResponse } from "@/lib/ride-types"
 
 export function CompletionReceipt({
@@ -14,8 +15,18 @@ export function CompletionReceipt({
   onDone: () => void
 }) {
   const { ride, payment } = result
+  const payoutQuery = usePayoutStatus()
   const currency = ride.currency || payment.currency
   const finalFare = ride.finalFare ?? payment.amount
+  const payoutReady = payoutQuery.data?.onboarded === true
+  const payoutLabel =
+    payment.method === "CASH"
+      ? "Paid in cash"
+      : payoutReady
+        ? "Stripe payouts ready"
+        : payoutQuery.isLoading
+          ? "Checking payout setup…"
+          : "Payout setup needed in Earnings"
 
   return (
     <Card className="mx-auto w-full max-w-2xl rounded-3xl p-6 sm:p-8">
@@ -51,7 +62,15 @@ export function CompletionReceipt({
           emphasized
         />
         <ReceiptRow label="Payment" value={payment.status} />
+        <ReceiptRow label="Payout" value={payoutLabel} />
       </dl>
+
+      {payment.method === "STRIPE" && payment.status === "SUCCEEDED" && (
+        <div className="mt-3 text-xs leading-relaxed text-muted-foreground">
+          <p>Card payment received</p>
+          <p>Stripe handles card settlement and payouts.</p>
+        </div>
+      )}
 
       <div className="mt-5 grid grid-cols-2 gap-2">
         <Detail label="Distance" value={`${ride.actualDistance ?? "—"} km`} />

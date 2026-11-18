@@ -3,6 +3,8 @@ import type {
   CreatePaymentResponse,
   PaymentStatusResponse,
   PendingPaymentResponse,
+  PayoutAccountResponse,
+  PayoutStatusResponse,
 } from "./payment-types"
 
 export const paymentsApi = {
@@ -20,6 +22,19 @@ export const paymentsApi = {
 
   get(paymentId: string, token: string) {
     return apiRequest<PaymentStatusResponse>(`/payments/${paymentId}`, {
+      token,
+    })
+  },
+
+  createPayoutAccount(token: string) {
+    return apiRequest<PayoutAccountResponse>("/payments/payouts/account", {
+      method: "POST",
+      token,
+    })
+  },
+
+  payoutStatus(token: string) {
+    return apiRequest<PayoutStatusResponse>("/payments/payouts/status", {
       token,
     })
   },

@@ -34,6 +34,24 @@ vi.mock("@/hooks/use-driver-profile", () => ({
   }),
 }))
 
+vi.mock("@/hooks/use-payouts", () => ({
+  usePayoutStatus: () => ({
+    data: {
+      accountId: "acct_1",
+      onboarded: true,
+      chargesEnabled: true,
+      payoutsEnabled: true,
+      detailsSubmitted: true,
+    },
+    isLoading: false,
+    isError: false,
+  }),
+  useCreatePayoutAccount: () => ({
+    mutateAsync: vi.fn(),
+    isPending: false,
+  }),
+}))
+
 const now = "2026-11-05T10:00:00.000Z"
 
 function vehicle(overrides: Partial<DriverVehicle> = {}): DriverVehicle {

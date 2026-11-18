@@ -420,15 +420,21 @@ export default function NewRidePage() {
                   </label>
 
                   <label
-                    aria-disabled="true"
-                    className="flex cursor-not-allowed items-start gap-3 rounded-xl border border-border p-3.5 opacity-60"
+                    className={cn(
+                      "flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition-colors",
+                      paymentMethod === "STRIPE"
+                        ? "border-signal/50 bg-signal/5"
+                        : "border-border hover:bg-muted/40",
+                      createRide.isPending && "pointer-events-none opacity-60"
+                    )}
                   >
                     <input
                       type="radio"
                       name="paymentMethod"
                       value="STRIPE"
-                      disabled
-                      className="mt-1 size-4"
+                      checked={paymentMethod === "STRIPE"}
+                      onChange={() => setPaymentMethod("STRIPE")}
+                      className="mt-1 size-4 accent-[var(--signal)]"
                     />
                     <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
                       <CreditCard aria-hidden="true" className="size-4" />
@@ -436,7 +442,7 @@ export default function NewRidePage() {
                     <span className="min-w-0">
                       <span className="block font-medium">Card</span>
                       <span className="block text-xs text-muted-foreground">
-                        Coming soon
+                        Card details are entered securely after the ride
                       </span>
                     </span>
                   </label>

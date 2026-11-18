@@ -4,6 +4,7 @@ import { Route, ShieldCheck, Star } from "lucide-react"
 
 import { Card } from "@/components/ui/card"
 import { LicenseEditor } from "@/components/driver/license-editor"
+import { PayoutSetupCard } from "@/components/driver/payout-setup-card"
 import { VehicleEditor } from "@/components/driver/vehicle-editor"
 import { useDriverProfile } from "@/hooks/use-driver-profile"
 import { formatMemberSince, initials } from "@/lib/format"
@@ -96,6 +97,7 @@ export default function DriverProfilePage() {
         </Card>
 
         <div className="space-y-5">
+          <PayoutSetupCard />
           <LicenseEditor licenseNumber={profile.licenseNumber} />
           <VehicleEditor vehicle={vehicle} />
         </div>

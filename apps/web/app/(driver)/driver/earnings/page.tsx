@@ -5,6 +5,7 @@ import Link from "next/link"
 import { ArrowRight, History } from "lucide-react"
 
 import { EarningsSummary } from "@/components/driver/earnings-summary"
+import { PayoutSetupCard } from "@/components/driver/payout-setup-card"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { useDriverEarnings } from "@/hooks/use-driver-history"
@@ -41,6 +42,10 @@ export default function DriverEarningsPage() {
       </div>
 
       <div className="mt-6">
+        <PayoutSetupCard />
+      </div>
+
+      <div className="mt-4">
         {earningsQuery.isLoading ? (
           <Card role="status" className="animate-pulse rounded-3xl p-6">
             <span className="sr-only">Loading earnings</span>
@@ -84,7 +89,8 @@ export default function DriverEarningsPage() {
             </p>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted-foreground">
               Cash earnings settle as soon as you complete the trip. Card
-              payments will appear here once card processing is available.
+              earnings appear after Stripe confirms payment, and payouts are
+              sent through your connected Stripe account.
             </p>
           </div>
           <Link

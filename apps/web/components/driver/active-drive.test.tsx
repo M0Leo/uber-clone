@@ -72,6 +72,24 @@ vi.mock("@/hooks/use-rides", () => ({
   }),
 }))
 
+vi.mock("@/hooks/use-payouts", () => ({
+  usePayoutStatus: () => ({
+    data: {
+      accountId: null,
+      onboarded: false,
+      chargesEnabled: false,
+      payoutsEnabled: false,
+      detailsSubmitted: false,
+    },
+    isLoading: false,
+    isError: false,
+  }),
+  useCreatePayoutAccount: () => ({
+    mutateAsync: vi.fn(),
+    isPending: false,
+  }),
+}))
+
 const now = "2026-11-05T10:00:00.000Z"
 const route: RouteGeometry = {
   type: "LineString",

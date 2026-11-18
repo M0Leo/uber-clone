@@ -20,6 +20,23 @@ export interface PendingPaymentResponse {
   ride: Ride | null
 }
 
+export interface PayoutAccountResponse {
+  url: string
+}
+
+export interface PayoutStatusResponse {
+  accountId: string | null
+  onboarded: boolean
+  chargesEnabled: boolean
+  payoutsEnabled: boolean
+  detailsSubmitted: boolean
+}
+
+export const payoutKeys = {
+  all: ["payouts"] as const,
+  status: () => [...payoutKeys.all, "status"] as const,
+}
+
 export const paymentKeys = {
   all: ["payments"] as const,
   pending: () => [...paymentKeys.all, "pending"] as const,
