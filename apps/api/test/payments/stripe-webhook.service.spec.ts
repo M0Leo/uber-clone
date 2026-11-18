@@ -58,6 +58,17 @@ function event(
   return { id, type, data: { object: data } } as unknown as Stripe.Event;
 }
 
+function setupIntent(object: Record<string, unknown> = {}) {
+  return {
+    id: "seti_1",
+    object: "setup_intent",
+    customer: "cus_existing",
+    payment_method: "pm_1",
+    metadata: { userId: "user-1" },
+    ...object,
+  };
+}
+
 function createService() {
   const tx = {
     stripeEvent: {
@@ -90,21 +101,23 @@ function createService() {
   };
   const realtime = { emitPaymentUpdated: jest.fn() };
   const connect = { syncAccount: jest.fn().mockResolvedValue(undefined) };
+  const card = { recordSetupIntent: jest.fn().mockResolvedValue(undefined) };
   const service = new StripeWebhookService(
     prisma as never,
     stripe as never,
     config as unknown as ConfigService,
     realtime as never,
-    connect as unknown as StripeConnectService
+    connect as unknown as StripeConnectService,
+    card as never
   );
 
-  return { service, tx, stripe, realtime, connect };
+  return { service, tx, stripe, realtime, connect, card };
 }
 
 function validEvent(next: Stripe.Event) {
-  const { service, stripe, tx, realtime, connect } = createService();
+  const { service, stripe, tx, realtime, connect, card } = createService();
   stripe.webhooks.constructEvent.mockReturnValue(next);
-  return { service, stripe, tx, realtime, connect };
+  return { service, stripe, tx, realtime, connect, card };
 }
 
 const raw = Buffer.from("{}");
@@ -183,6 +196,52 @@ describe("StripeWebhookService.handle", () => {
       expect.objectContaining({ chargesEnabled: false })
     );
     expect(tx.payment.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("records a card from setup_intent.succeeded", async () => {
+    const { service, tx, card, realtime } = validEvent(
+      event("evt_setup", "setup_intent.succeeded", setupIntent())
+    );
+
+    await service.handle(raw, "sig");
+
+    expect(tx.stripeEvent.create).toHaveBeenCalledWith({
+      data: { id: "evt_setup", type: "setup_intent.succeeded" },
+    });
+    expect(card.recordSetupIntent).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "seti_1" })
+    );
+    expect(tx.payment.update).not.toHaveBeenCalled();
+    expect(realtime.emitPaymentUpdated).not.toHaveBeenCalled();
+  });
+
+  it("ignores a redelivered setup_intent.succeeded event", async () => {
+    const { service, tx, card } = validEvent(
+      event("evt_setup", "setup_intent.succeeded", setupIntent())
+    );
+    tx.stripeEvent.create.mockRejectedValue({
+      code: "P2002",
+      meta: { target: ["StripeEvent_id_key"] },
+    });
+
+    await service.handle(raw, "sig");
+
+    expect(card.recordSetupIntent).not.toHaveBeenCalled();
+  });
+
+  it("ignores a setup intent without a rider id", async () => {
+    const { service, tx, card } = validEvent(
+      event(
+        "evt_setup_invalid",
+        "setup_intent.succeeded",
+        setupIntent({ metadata: {} })
+      )
+    );
+
+    await service.handle(raw, "sig");
+
+    expect(tx.stripeEvent.create).not.toHaveBeenCalled();
+    expect(card.recordSetupIntent).not.toHaveBeenCalled();
   });
 
   it("marks a payment succeeded and enqueues the success outbox events", async () => {

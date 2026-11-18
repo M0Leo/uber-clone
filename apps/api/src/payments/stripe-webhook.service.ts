@@ -15,6 +15,7 @@ import {
   type StripeConnectStatus,
 } from "./stripe-connect.service";
 import { STRIPE_CLIENT } from "./stripe.provider";
+import { StripeCardService } from "./stripe-card.service";
 
 type EventEffect =
   | {
@@ -28,6 +29,10 @@ type EventEffect =
       kind: "connect";
       accountId: string;
       status: StripeConnectStatus;
+    }
+  | {
+      kind: "card";
+      setupIntent: Stripe.SetupIntent;
     };
 
 interface TransitionResult {
@@ -45,7 +50,8 @@ export class StripeWebhookService {
     @Inject(STRIPE_CLIENT) private readonly stripe: Stripe,
     private readonly config: ConfigService,
     private readonly realtime: RealtimeGateway,
-    private readonly stripeConnect: StripeConnectService
+    private readonly stripeConnect: StripeConnectService,
+    private readonly stripeCard: StripeCardService
   ) {}
 
   async handle(rawBody: Buffer, signature: string): Promise<void> {
@@ -92,6 +98,11 @@ export class StripeWebhookService {
 
       if (effect.kind === "connect") {
         await this.stripeConnect.syncAccount(effect.accountId, effect.status);
+        return null;
+      }
+
+      if (effect.kind === "card") {
+        await this.stripeCard.recordSetupIntent(effect.setupIntent);
         return null;
       }
 
@@ -201,6 +212,20 @@ export class StripeWebhookService {
               ? "REFUNDED"
               : "PARTIALLY_REFUNDED",
         };
+      }
+      case "setup_intent.succeeded": {
+        const setupIntent = event.data.object as Stripe.SetupIntent;
+        const userId = this.readMetadata(setupIntent.metadata, "userId");
+        const paymentMethodId =
+          typeof setupIntent.payment_method === "string"
+            ? setupIntent.payment_method
+            : setupIntent.payment_method?.id;
+
+        if (!userId || !paymentMethodId) {
+          return null;
+        }
+
+        return { kind: "card", setupIntent };
       }
       case "account.updated": {
         const account = event.data.object as Stripe.Account;
