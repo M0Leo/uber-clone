@@ -21,3 +21,12 @@ export interface PendingPaymentResponse {
   payment: Payment | null;
   ride: Ride | null;
 }
+
+export interface SetupIntentResponse {
+  clientSecret: string;
+  publishableKey: string;
+}
+
+export interface SavedCardResponse {
+  card: { brand: string; last4: string } | null;
+}

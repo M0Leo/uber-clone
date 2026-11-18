@@ -25,6 +25,17 @@ function createController() {
     getPayment: jest.fn(),
   };
   const stripeWebhookService = { handle: jest.fn() };
+  const stripeCardService = {
+    createSetupIntent: jest
+      .fn()
+      .mockResolvedValue({
+        clientSecret: "seti_secret_1",
+        publishableKey: "pk_test_123",
+      }),
+    getSavedCard: jest.fn().mockResolvedValue({
+      card: { brand: "visa", last4: "4242" },
+    }),
+  };
   const connect = {
     getDriverIdForUser: jest.fn().mockResolvedValue("driver-1"),
     ensureAccount: jest.fn().mockResolvedValue({ accountId: "acct_existing" }),
@@ -44,9 +55,11 @@ function createController() {
     controller: new PaymentsController(
       paymentsService as never,
       stripeWebhookService as never,
-      connect as unknown as StripeConnectService
+      connect as unknown as StripeConnectService,
+      stripeCardService as never
     ),
     connect,
+    stripeCardService,
   };
 }
 
@@ -55,6 +68,42 @@ const driverUser = {
   email: "driver@example.com",
   role: "DRIVER" as const,
 };
+
+const riderUser = {
+  id: "user-2",
+  email: "rider@example.com",
+  role: "RIDER" as const,
+};
+
+describe("PaymentsController card setup endpoints", () => {
+  it("requires the RIDER role and delegates setup intent creation", async () => {
+    const { controller, stripeCardService } = createController();
+
+    expect(Reflect.getMetadata(ROLES_KEY, controller.createSetupIntent)).toEqual([
+      "RIDER",
+    ]);
+    await expect(controller.createSetupIntent(riderUser)).resolves.toEqual({
+      clientSecret: "seti_secret_1",
+      publishableKey: "pk_test_123",
+    });
+    expect(stripeCardService.createSetupIntent).toHaveBeenCalledWith(
+      "user-2",
+      "rider@example.com",
+    );
+  });
+
+  it("requires the RIDER role and returns the saved card", async () => {
+    const { controller, stripeCardService } = createController();
+
+    expect(Reflect.getMetadata(ROLES_KEY, controller.getSavedCard)).toEqual([
+      "RIDER",
+    ]);
+    await expect(controller.getSavedCard(riderUser)).resolves.toEqual({
+      card: { brand: "visa", last4: "4242" },
+    });
+    expect(stripeCardService.getSavedCard).toHaveBeenCalledWith("user-2");
+  });
+});
 
 describe("PaymentsController payout endpoints", () => {
   it("requires the DRIVER role for both payout endpoints", () => {

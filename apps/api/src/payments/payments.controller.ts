@@ -32,14 +32,18 @@ import type {
   CreatePaymentResponse,
   PendingPaymentResponse,
   PaymentStatusResponse,
+  SavedCardResponse,
+  SetupIntentResponse,
 } from "./payments.types";
+import { StripeCardService } from "./stripe-card.service";
 
 @Controller("payments")
 export class PaymentsController {
   constructor(
     private readonly paymentsService: PaymentsService,
     private readonly stripeWebhookService: StripeWebhookService,
-    private readonly stripeConnectService: StripeConnectService
+    private readonly stripeConnectService: StripeConnectService,
+    private readonly stripeCardService: StripeCardService
   ) {}
 
   @Post("webhook")
@@ -62,6 +66,20 @@ export class PaymentsController {
     @Body(new ZodValidationPipe(createPaymentSchema)) dto: CreatePaymentInput
   ): Promise<CreatePaymentResponse> {
     return this.paymentsService.createIntent(user.id, dto.rideId);
+  }
+
+  @Post("setup-intent")
+  @Roles("RIDER")
+  createSetupIntent(
+    @CurrentUser() user: AuthUser
+  ): Promise<SetupIntentResponse> {
+    return this.stripeCardService.createSetupIntent(user.id, user.email);
+  }
+
+  @Get("card")
+  @Roles("RIDER")
+  getSavedCard(@CurrentUser() user: AuthUser): Promise<SavedCardResponse> {
+    return this.stripeCardService.getSavedCard(user.id);
   }
 
   @Get("pending")
