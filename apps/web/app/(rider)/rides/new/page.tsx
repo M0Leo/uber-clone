@@ -37,6 +37,7 @@ export default function NewRidePage() {
   const [pickup, setPickup] = useState<Place | null>(null)
   const [dropoff, setDropoff] = useState<Place | null>(null)
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH")
+  const [cardGuideOpen, setCardGuideOpen] = useState(false)
   const [fareDraft, setFareDraft] = useState("")
   const [fareTouched, setFareTouched] = useState(false)
   const [formResetKey, setFormResetKey] = useState(0)
@@ -446,6 +447,27 @@ export default function NewRidePage() {
                       </span>
                     </span>
                   </label>
+
+                  <div className="ml-7 mt-2.5">
+                    <button
+                      type="button"
+                      aria-expanded={cardGuideOpen}
+                      aria-controls="card-payment-guide"
+                      onClick={() => setCardGuideOpen((open) => !open)}
+                      className="text-xs font-medium text-muted-foreground underline decoration-muted-foreground/50 underline-offset-4 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                    >
+                      How card payment works
+                    </button>
+                    <p
+                      id="card-payment-guide"
+                      hidden={!cardGuideOpen}
+                      className="mt-2 text-xs leading-relaxed text-muted-foreground"
+                    >
+                      Choose Card, request your ride, then enter your card in
+                      Stripe&apos;s secure form on the home page after the ride is
+                      completed.
+                    </p>
+                  </div>
                 </div>
               </fieldset>
 
