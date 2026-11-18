@@ -13,6 +13,7 @@ import { PaymentsController } from "./payments.controller";
 import { PaymentsService } from "./payments.service";
 import { PAYMENT_QUEUE } from "./payments.types";
 import { stripeProvider } from "./stripe.provider";
+import { StripeConnectService } from "./stripe-connect.service";
 import { StripeWebhookService } from "./stripe-webhook.service";
 
 const paymentQueueProvider = {
@@ -29,6 +30,7 @@ const paymentQueueProvider = {
   controllers: [PaymentsController],
   providers: [
     PaymentsService,
+    StripeConnectService,
     StripeWebhookService,
     OutboxDispatcherService,
     PaymentJobsProcessor,

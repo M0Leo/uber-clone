@@ -1,5 +1,15 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type Stripe from "stripe";
+import { StripeConnectService } from "../../src/payments/stripe-connect.service";
+
+jest.mock("@nestjs/config", () => ({
+  ConfigService: class ConfigService {},
+}));
+
+jest.mock("../../src/prisma/prisma.service", () => ({
+  PrismaService: class PrismaService {},
+}));
 
 const schema = readFileSync(
   resolve(__dirname, "../../prisma/schema.prisma"),
@@ -20,5 +30,168 @@ describe("Stripe Connect schema", () => {
     expect(driver).toMatch(/payoutsEnabled\s+Boolean\s+@default\(false\)/);
     expect(driver).toMatch(/detailsSubmitted\s+Boolean\s+@default\(false\)/);
     expect(payment).toMatch(/stripeTransferId\s+String\?/);
+  });
+});
+
+function driverRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "driver-1",
+    stripeAccountId: "acct_existing",
+    chargesEnabled: false,
+    payoutsEnabled: true,
+    detailsSubmitted: false,
+    ...overrides,
+  };
+}
+
+function createService(driver = driverRow()) {
+  const prisma = {
+    driver: {
+      findUnique: jest.fn().mockResolvedValue(driver),
+      update: jest
+        .fn()
+        .mockImplementation(async ({ data }) => ({ ...driver, ...data })),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
+  };
+  const stripe = {
+    accounts: {
+      create: jest.fn().mockResolvedValue({ id: "acct_new" }),
+      retrieve: jest.fn().mockResolvedValue({
+        charges_enabled: true,
+        payouts_enabled: true,
+        details_submitted: true,
+      }),
+    },
+    accountLinks: {
+      create: jest.fn().mockResolvedValue({ url: "https://connect.stripe.com/setup" }),
+    },
+  };
+  const config = {
+    get: jest.fn((key: string) => {
+      if (key === "STRIPE_CONNECT_REFRESH_URL") {
+        return "http://localhost:3000/driver/earnings?connect=refresh";
+      }
+
+      if (key === "STRIPE_CONNECT_RETURN_URL") {
+        return "http://localhost:3000/driver/earnings?connect=return";
+      }
+
+      return undefined;
+    }),
+  };
+
+  return {
+    service: new StripeConnectService(
+      prisma as never,
+      stripe as unknown as Stripe,
+      config as never
+    ),
+    prisma,
+    stripe,
+  };
+}
+
+describe("StripeConnectService", () => {
+  it("reuses an existing connected account without creating another", async () => {
+    const { service, stripe, prisma } = createService();
+
+    await expect(
+      service.ensureAccount("driver-1", "driver@example.com")
+    ).resolves.toEqual({ accountId: "acct_existing" });
+    expect(stripe.accounts.create).not.toHaveBeenCalled();
+    expect(prisma.driver.update).not.toHaveBeenCalled();
+  });
+
+  it("creates an Express account and stores its id when none exists", async () => {
+    const { service, stripe, prisma } = createService(
+      driverRow({ stripeAccountId: null })
+    );
+
+    await expect(
+      service.ensureAccount("driver-1", "driver@example.com")
+    ).resolves.toEqual({ accountId: "acct_new" });
+    expect(stripe.accounts.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "express",
+        email: "driver@example.com",
+        metadata: { driverId: "driver-1" },
+      })
+    );
+    expect(prisma.driver.update).toHaveBeenCalledWith({
+      where: { id: "driver-1" },
+      data: { stripeAccountId: "acct_new" },
+    });
+  });
+
+  it("creates an onboarding link for the driver's account", async () => {
+    const { service, stripe } = createService();
+
+    await expect(
+      service.createOnboardingLink(
+        "driver-1",
+        "https://app.test/return",
+        "https://app.test/refresh"
+      )
+    ).resolves.toEqual({ url: "https://connect.stripe.com/setup" });
+    expect(stripe.accountLinks.create).toHaveBeenCalledWith({
+      account: "acct_existing",
+      refresh_url: "https://app.test/refresh",
+      return_url: "https://app.test/return",
+      type: "account_onboarding",
+    });
+  });
+
+  it("merges Stripe's live account flags into the stored status", async () => {
+    const { service, stripe } = createService();
+
+    await expect(service.getStatus("driver-1")).resolves.toEqual({
+      onboarded: true,
+      chargesEnabled: true,
+      payoutsEnabled: true,
+      detailsSubmitted: true,
+    });
+    expect(stripe.accounts.retrieve).toHaveBeenCalledWith("acct_existing");
+  });
+
+  it("falls back to stored flags when Stripe has no live account", async () => {
+    const { service, stripe } = createService(
+      driverRow({
+        stripeAccountId: null,
+        chargesEnabled: true,
+        payoutsEnabled: true,
+        detailsSubmitted: true,
+      })
+    );
+
+    await expect(service.getStatus("driver-1")).resolves.toEqual({
+      onboarded: true,
+      chargesEnabled: true,
+      payoutsEnabled: true,
+      detailsSubmitted: true,
+    });
+    expect(stripe.accounts.retrieve).not.toHaveBeenCalled();
+  });
+
+  it("syncs account flags only to the matching driver, idempotently", async () => {
+    const { service, prisma } = createService();
+    const status = {
+      chargesEnabled: true,
+      payoutsEnabled: true,
+      detailsSubmitted: true,
+    };
+
+    await service.syncAccount("acct_existing", status);
+    await service.syncAccount("acct_existing", status);
+
+    expect(prisma.driver.updateMany).toHaveBeenCalledTimes(2);
+    expect(prisma.driver.updateMany).toHaveBeenNthCalledWith(1, {
+      where: { stripeAccountId: "acct_existing" },
+      data: status,
+    });
+    expect(prisma.driver.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { stripeAccountId: "acct_existing" },
+      data: status,
+    });
   });
 });
