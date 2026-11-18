@@ -909,6 +909,16 @@ export class RidesService {
       { rideId, status: "COMPLETED" },
     );
 
+    this.realtime.emitPaymentUpdated(
+      result.ride.riderId,
+      result.driver.id,
+      {
+        paymentId: result.payment.id,
+        rideId,
+        status: result.payment.status,
+      },
+    );
+
     return { ride: mapRide(result.ride), payment: mapPayment(result.payment) };
   }
 

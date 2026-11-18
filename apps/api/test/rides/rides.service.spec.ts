@@ -116,6 +116,7 @@ function createService() {
   const realtime = {
     emitRideSearching: jest.fn(),
     emitRideUpdated: jest.fn(),
+    emitPaymentUpdated: jest.fn(),
     emitOfferClosed: jest.fn(),
     emitRideNoDrivers: jest.fn(),
   };
@@ -347,6 +348,53 @@ describe("RidesService", () => {
     });
 
     expect(locations.upsert).toHaveBeenCalledWith("driver-1", 30, 31);
+  });
+
+  it("notifies the rider when a card payment is created at completion", async () => {
+    const { service, tx, realtime } = createService();
+    tx.driver.findUnique.mockResolvedValue({
+      id: "driver-1",
+      status: "IDLE",
+      currentLatitude: money("30"),
+      currentLongitude: money("31"),
+    });
+    tx.ride.findUnique.mockResolvedValue({
+      id: "ride-1",
+      riderId: "rider-1",
+      driverId: "driver-1",
+      status: "IN_PROGRESS",
+      currency: "EGP",
+      paymentMethod: "STRIPE",
+      estimatedFare: money("50"),
+    });
+    tx.payment.create.mockResolvedValue({ id: "payment-1", status: "PENDING" });
+    tx.driver.update.mockResolvedValue({
+      id: "driver-1",
+      status: "IDLE",
+      currentLatitude: money("30"),
+      currentLongitude: money("31"),
+    });
+    tx.ride.findUniqueOrThrow.mockResolvedValue({
+      id: "ride-1",
+      riderId: "rider-1",
+      driverId: "driver-1",
+      status: "COMPLETED",
+    });
+
+    await service.completeRide("user-1", "ride-1", {
+      actualDistance: "5.00",
+      actualDuration: 12,
+    });
+
+    expect(realtime.emitPaymentUpdated).toHaveBeenCalledWith(
+      "rider-1",
+      "driver-1",
+      {
+        paymentId: "payment-1",
+        rideId: "ride-1",
+        status: "PENDING",
+      }
+    );
   });
 
   it("rejects nearby-driver lookup for a ride the rider does not own", async () => {

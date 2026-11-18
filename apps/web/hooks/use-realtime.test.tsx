@@ -10,6 +10,7 @@ import {
 } from "@/components/app/realtime-provider"
 import { API_BASE_URL } from "@/lib/api-client"
 import { initialAuthState, useAuthStore } from "@/stores/auth-store"
+import { paymentKeys } from "@/lib/payment-types"
 import { driverKeys } from "./use-driver-profile"
 import { rideKeys } from "./use-rides"
 import { useRealtimeEvent, useRideRealtimeSync } from "./use-realtime"
@@ -279,6 +280,20 @@ describe("useRideRealtimeSync", () => {
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: rideKeys.all })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: driverKeys.all })
+  })
+
+  it("invalidates payment queries on payment:updated", () => {
+    const { invalidateSpy } = setup()
+
+    act(() => {
+      realtime.emit(REALTIME_EVENTS.paymentUpdated, {
+        paymentId: "payment-1",
+        rideId: "ride-1",
+        status: "PENDING",
+      })
+    })
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: paymentKeys.all })
   })
 
   it("invalidates ride queries on ride:searching", () => {
