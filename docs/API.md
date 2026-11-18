@@ -1231,6 +1231,8 @@ type Rating = {
 | P3 | `POST` | `/payments` | `RIDER` | Create or reuse a Stripe PaymentIntent |
 | P7 | `POST` | `/payments/webhook` | Public | Verify and apply signed Stripe events |
 | P8 | `GET` | `/payments/pending` | `RIDER` | Find the rider's actionable Stripe payment |
+| P11 | `POST` | `/payments/setup-intent` | `RIDER` | Start Stripe-hosted card setup before requesting a ride |
+| P12 | `GET` | `/payments/card` | `RIDER` | Read the rider's saved card summary |
 | P9 | `POST` | `/payments/payouts/account` | `DRIVER` | Create/reuse a Stripe Connect account and return an onboarding link |
 | P10 | `GET` | `/payments/payouts/status` | `DRIVER` | Read connected-account and payout readiness |
 | R16 | `POST` | `/rides/:rideId/arrive` | `DRIVER` | Mark arrival at pickup |
@@ -2328,6 +2330,9 @@ The ride ID is sent in the body; the rider comes from the access token.
 - A `PENDING` or `PROCESSING` payment reuses its existing PaymentIntent. Stripe
   calls use the idempotency key `<rideId>:<attempt>`.
 - Paid/refunded payments are rejected. All state transitions remain backend-only.
+- When the rider has a saved card from P11, the PaymentIntent is created with
+  the Stripe Customer, PaymentMethod, `confirm: true`, and `off_session: true`.
+  Without a saved card, the existing post-ride Payment Element fallback remains.
 - When the assigned driver has an onboarded Connect account, the PaymentIntent
   uses a destination charge to that account and sets `application_fee_amount`
   from `commission` in minor units. Without an onboarded account, the intent is
@@ -2369,6 +2374,8 @@ verified with `stripe.webhooks.constructEvent` using `Stripe-Signature` and
 - `payment_intent.payment_failed` → `FAILED` plus `failureReason`
 - `payment_intent.canceled` → `CANCELLED`
 - `charge.refunded` → `REFUNDED` or `PARTIALLY_REFUNDED`
+- `setup_intent.succeeded` → store the rider's saved PaymentMethod, brand, and
+  last4 from Stripe (no raw card data)
 - `account.updated` → sync `chargesEnabled`, `payoutsEnabled`, and
   `detailsSubmitted` for the matching Connect account
 
@@ -2401,6 +2408,47 @@ Return the caller's newest actionable Stripe payment (`PENDING`, `PROCESSING`,
 `FAILED`, or `CANCELLED`) with its ride, or `{ "payment": null, "ride": null }`.
 
 **Response — `200 OK`** — `PendingPaymentResponse`.
+
+---
+
+#### P11 — `POST /payments/setup-intent`
+
+**Role:** `RIDER` · **Status:** Implemented
+
+Creates or reuses a Stripe Customer for the caller and returns a SetupIntent for
+the Stripe-hosted Payment Element. The SetupIntent uses `usage: "off_session"`
+and carries `metadata.userId`; the app never receives raw card details.
+
+**Response — `201 Created`**
+
+```json
+{
+  "clientSecret": "seti_…_secret_…",
+  "publishableKey": "pk_test_…"
+}
+```
+
+**Errors:** `403` without the `RIDER` role; `404 USER_NOT_FOUND`;
+`500 STRIPE_NOT_CONFIGURED`.
+
+---
+
+#### P12 — `GET /payments/card`
+
+**Role:** `RIDER` · **Status:** Implemented
+
+Returns the rider's saved card summary. The card is recorded only by the signed
+`setup_intent.succeeded` webhook.
+
+**Response — `200 OK`**
+
+```json
+{
+  "card": { "brand": "visa", "last4": "4242" }
+}
+```
+
+`card` is `null` until a card has been saved.
 
 ---
 
@@ -3045,7 +3093,7 @@ self-hosted or commercial OSRM endpoint for production use.
 For Stripe, point the webhook endpoint at `POST https://<api-host>/payments/webhook`
 and subscribe to `payment_intent.processing`, `payment_intent.succeeded`,
 `payment_intent.payment_failed`, `payment_intent.canceled`, `charge.refunded`,
-and `account.updated`. Stripe must be able to reach the endpoint publicly; the
+`setup_intent.succeeded`, and `account.updated`. Stripe must be able to reach the endpoint publicly; the
 raw body is required for signature verification. BullMQ uses `REDIS_URL` and the
 `post-payment` queue. Set `STRIPE_CONNECT_REFRESH_URL` and
 `STRIPE_CONNECT_RETURN_URL` before calling P9; both must be absolute URLs.
@@ -3066,7 +3114,7 @@ Do this once in test mode, then repeat in live mode when you are ready:
    `POST /v1/accounts` support policy does not break onboarding, status reads,
    or `account.updated` webhooks.
 3. Open **Developers → Webhooks → Add endpoint**, use the public API URL
-   `POST https://<api-host>/payments/webhook`, and select the six events listed
+   `POST https://<api-host>/payments/webhook`, and select the seven events listed
    above. Copy the endpoint's signing secret into `STRIPE_WEBHOOK_SECRET`.
 4. Keep `STRIPE_CONNECT_RETURN_URL` and `STRIPE_CONNECT_REFRESH_URL` as absolute
    URLs to your driver earnings page. P9 sends them to Stripe on each onboarding
