@@ -96,6 +96,11 @@ model Driver {
   lastHeartbeatAt    DateTime?
   status             DriverStatus @default(OFFLINE)
 
+  stripeAccountId   String? @unique
+  chargesEnabled    Boolean @default(false)
+  payoutsEnabled    Boolean @default(false)
+  detailsSubmitted  Boolean @default(false)
+
   user     User        @relation(fields: [userId], references: [id])
   rides    Ride[]
   offers   RideOffer[]
@@ -196,6 +201,7 @@ model Payment {
   status PaymentStatus @default(PENDING)
 
   stripePaymentIntentId String?   @unique
+  stripeTransferId      String?
   failureReason         String?
   processedAt           DateTime?
 
