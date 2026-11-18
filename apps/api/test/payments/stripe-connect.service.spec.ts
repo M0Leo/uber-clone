@@ -93,6 +93,18 @@ function createService(driver = driverRow()) {
 }
 
 describe("StripeConnectService", () => {
+  it("resolves a driver profile id from an auth user id", async () => {
+    const { service, prisma } = createService();
+
+    await expect(service.getDriverIdForUser("user-1")).resolves.toBe(
+      "driver-1"
+    );
+    expect(prisma.driver.findUnique).toHaveBeenCalledWith({
+      where: { userId: "user-1" },
+      select: { id: true },
+    });
+  });
+
   it("reuses an existing connected account without creating another", async () => {
     const { service, stripe, prisma } = createService();
 

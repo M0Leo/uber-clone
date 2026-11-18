@@ -23,6 +23,10 @@ import {
   type CreatePaymentInput,
 } from "./dto/payment.schemas";
 import { PaymentsService } from "./payments.service";
+import {
+  StripeConnectService,
+  type StripeConnectStatusResponse,
+} from "./stripe-connect.service";
 import { StripeWebhookService } from "./stripe-webhook.service";
 import type {
   CreatePaymentResponse,
@@ -34,7 +38,8 @@ import type {
 export class PaymentsController {
   constructor(
     private readonly paymentsService: PaymentsService,
-    private readonly stripeWebhookService: StripeWebhookService
+    private readonly stripeWebhookService: StripeWebhookService,
+    private readonly stripeConnectService: StripeConnectService
   ) {}
 
   @Post("webhook")
@@ -65,6 +70,32 @@ export class PaymentsController {
     @CurrentUser() user: AuthUser
   ): Promise<PendingPaymentResponse> {
     return this.paymentsService.getPendingPayment(user.id);
+  }
+
+  @Post("payouts/account")
+  @Roles("DRIVER")
+  async createPayoutAccount(
+    @CurrentUser() user: AuthUser
+  ): Promise<{ url: string }> {
+    const driverId = await this.stripeConnectService.getDriverIdForUser(
+      user.id
+    );
+
+    await this.stripeConnectService.ensureAccount(driverId, user.email);
+
+    return this.stripeConnectService.createOnboardingLink(driverId, "", "");
+  }
+
+  @Get("payouts/status")
+  @Roles("DRIVER")
+  async getPayoutStatus(
+    @CurrentUser() user: AuthUser
+  ): Promise<StripeConnectStatusResponse> {
+    const driverId = await this.stripeConnectService.getDriverIdForUser(
+      user.id
+    );
+
+    return this.stripeConnectService.getStatus(driverId);
   }
 
   @Get(":id")

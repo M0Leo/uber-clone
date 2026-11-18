@@ -25,6 +25,23 @@ export class StripeConnectService {
     private readonly config: ConfigService
   ) {}
 
+  async getDriverIdForUser(userId: string): Promise<string> {
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+
+    if (!driver) {
+      throw new DomainException(
+        404,
+        "DRIVER_PROFILE_NOT_FOUND",
+        "Driver profile not found"
+      );
+    }
+
+    return driver.id;
+  }
+
   async ensureAccount(
     driverId: string,
     email: string
