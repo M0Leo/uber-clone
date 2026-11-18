@@ -102,7 +102,7 @@ export class StripeWebhookService {
       }
 
       if (effect.kind === "card") {
-        await this.stripeCard.recordSetupIntent(effect.setupIntent);
+        await this.stripeCard.recordSetupIntent(effect.setupIntent, tx);
         return null;
       }
 

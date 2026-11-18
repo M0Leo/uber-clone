@@ -194,7 +194,7 @@ describe("new ride payment method", () => {
     await user.click(screen.getByRole("button", { name: /change card/i }))
 
     expect(screen.getByTestId("card-setup-form")).toBeTruthy()
-    expect(screen.getByRole("button", { name: /request ride/i })).toBeEnabled()
+    expect(screen.getByRole("button", { name: /request ride/i })).toBeDisabled()
   })
 
   it("keeps the Cash flow unchanged", async () => {

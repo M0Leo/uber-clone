@@ -68,7 +68,8 @@ export default function NewRidePage() {
   const savedCardDetails = savedCard.data?.card ?? null
   const hasSavedCard = savedCardDetails !== null
   const needsCardSetup =
-    paymentMethod === "STRIPE" && (savedCard.isLoading || !hasSavedCard)
+    paymentMethod === "STRIPE" &&
+    (savedCard.isLoading || showCardSetup || !hasSavedCard)
   const showSetupForm =
     paymentMethod === "STRIPE" && (showCardSetup || !hasSavedCard)
   const suggestedFare =

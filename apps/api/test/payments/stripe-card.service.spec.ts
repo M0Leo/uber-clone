@@ -183,6 +183,16 @@ describe("StripeCardService", () => {
     });
   });
 
+  it("ignores a setup intent for an unknown rider", async () => {
+    const { service, prisma, stripe } = createService();
+    prisma.user.findUnique.mockResolvedValue(null);
+
+    await service.recordSetupIntent(setupIntent());
+
+    expect(stripe.paymentMethods.retrieve).not.toHaveBeenCalled();
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+
   it("ignores a setup intent without card metadata", async () => {
     const { service, prisma } = createService();
 

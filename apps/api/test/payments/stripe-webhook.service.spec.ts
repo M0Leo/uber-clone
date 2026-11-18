@@ -209,7 +209,8 @@ describe("StripeWebhookService.handle", () => {
       data: { id: "evt_setup", type: "setup_intent.succeeded" },
     });
     expect(card.recordSetupIntent).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "seti_1" })
+      expect.objectContaining({ id: "seti_1" }),
+      expect.anything()
     );
     expect(tx.payment.update).not.toHaveBeenCalled();
     expect(realtime.emitPaymentUpdated).not.toHaveBeenCalled();

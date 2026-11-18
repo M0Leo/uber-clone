@@ -2332,7 +2332,9 @@ The ride ID is sent in the body; the rider comes from the access token.
 - Paid/refunded payments are rejected. All state transitions remain backend-only.
 - When the rider has a saved card from P11, the PaymentIntent is created with
   the Stripe Customer, PaymentMethod, `confirm: true`, and `off_session: true`.
-  Without a saved card, the existing post-ride Payment Element fallback remains.
+  Without a saved card, or when Stripe rejects the off-session charge with a
+  card error such as `authentication_required`, the existing post-ride Payment
+  Element fallback remains.
 - When the assigned driver has an onboarded Connect account, the PaymentIntent
   uses a destination charge to that account and sets `application_fee_amount`
   from `commission` in minor units. Without an onboarded account, the intent is

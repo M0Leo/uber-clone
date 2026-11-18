@@ -39,6 +39,7 @@ export function useSavedCard() {
       return paymentsApi.savedCard(token)
     },
     enabled: Boolean(token),
+    refetchInterval: (query) => (query.state.data?.card ? false : 1500),
   })
 }
 

@@ -185,6 +185,51 @@ describe("PaymentsService.createIntent", () => {
     expect(connect.getStatus).toHaveBeenCalledWith("driver-1");
   });
 
+  it("falls back to the post-ride form when a saved card needs authentication", async () => {
+    const { service, stripe, cards } = createService();
+    cards.getChargeCard.mockResolvedValue({
+      customerId: "cus_existing",
+      paymentMethodId: "pm_1",
+    });
+    stripe.paymentIntents.create
+      .mockRejectedValueOnce({
+        type: "StripeCardError",
+        code: "authentication_required",
+        message: "Authentication is required.",
+      })
+      .mockResolvedValueOnce({
+        id: "pi_fallback",
+        client_secret: "secret_fallback",
+      });
+
+    const result = await service.createIntent("rider-1", "ride-1");
+
+    expect(stripe.paymentIntents.create).toHaveBeenCalledTimes(2);
+    const fallback = stripe.paymentIntents.create.mock.calls[1];
+    expect(fallback[0]).not.toHaveProperty("customer");
+    expect(fallback[0]).not.toHaveProperty("payment_method");
+    expect(fallback[0]).not.toHaveProperty("confirm");
+    expect(fallback[0]).not.toHaveProperty("off_session");
+    expect(fallback[1]).toEqual({ idempotencyKey: "ride-1:1:fallback" });
+    expect(result.clientSecret).toBe("secret_fallback");
+  });
+
+  it("does not retry a non-card Stripe error", async () => {
+    const { service, stripe, cards } = createService();
+    cards.getChargeCard.mockResolvedValue({
+      customerId: "cus_existing",
+      paymentMethodId: "pm_1",
+    });
+    stripe.paymentIntents.create.mockRejectedValueOnce(
+      new Error("Stripe is down"),
+    );
+
+    await expect(
+      service.createIntent("rider-1", "ride-1"),
+    ).rejects.toThrow("Stripe is down");
+    expect(stripe.paymentIntents.create).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the post-ride card form fallback when no saved card exists", async () => {
     const { service, stripe } = createService();
 

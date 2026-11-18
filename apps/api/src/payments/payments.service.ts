@@ -110,29 +110,44 @@ export class PaymentsService {
             : {};
 
         const savedCard = await this.stripeCards.getChargeCard(userId);
-        const cardCharge = savedCard
-          ? {
-              customer: savedCard.customerId,
-              payment_method: savedCard.paymentMethodId,
-              confirm: true,
-              off_session: true,
-            }
-          : {};
-
-        const intent = await this.stripe.paymentIntents.create(
-          {
-            amount: this.toMinorUnits(payment.amount),
-            currency: payment.currency.toLowerCase(),
-            metadata: {
-              paymentId: payment.id,
-              rideId,
-              attempt: String(payment.attempt),
-            },
-            ...cardCharge,
-            ...destination,
+        const baseParams = {
+          amount: this.toMinorUnits(payment.amount),
+          currency: payment.currency.toLowerCase(),
+          metadata: {
+            paymentId: payment.id,
+            rideId,
+            attempt: String(payment.attempt),
           },
-          { idempotencyKey: `${rideId}:${payment.attempt}` }
-        );
+          ...destination,
+        };
+
+        let intent: Stripe.PaymentIntent;
+
+        try {
+          intent = await this.stripe.paymentIntents.create(
+            {
+              ...baseParams,
+              ...(savedCard
+                ? {
+                    customer: savedCard.customerId,
+                    payment_method: savedCard.paymentMethodId,
+                    confirm: true,
+                    off_session: true,
+                  }
+                : {}),
+            },
+            { idempotencyKey: `${rideId}:${payment.attempt}` }
+          );
+        } catch (error) {
+          if (!savedCard || !this.isCardError(error)) {
+            throw error;
+          }
+
+          intent = await this.stripe.paymentIntents.create(baseParams, {
+            idempotencyKey: `${rideId}:${payment.attempt}:fallback`,
+          });
+        }
+
         await tx.payment.update({
           where: { id: payment.id },
           data: { stripePaymentIntentId: intent.id },
@@ -215,6 +230,29 @@ export class PaymentsService {
     }
 
     return clientSecret;
+  }
+
+  private isCardError(error: unknown): boolean {
+    if (typeof error !== "object" || error === null) {
+      return false;
+    }
+
+    const candidate = error as { type?: unknown; code?: unknown };
+
+    if (candidate.type === "StripeCardError") {
+      return true;
+    }
+
+    return (
+      typeof candidate.code === "string" &&
+      [
+        "authentication_required",
+        "card_declined",
+        "expired_card",
+        "incorrect_cvc",
+        "processing_error",
+      ].includes(candidate.code)
+    );
   }
 
   private toMinorUnits(amount: { times: (value: number) => { toNumber: () => number } }): number {

@@ -3,6 +3,7 @@ import { ConfigService } from "@nestjs/config";
 import type Stripe from "stripe";
 
 import { DomainException } from "../common/exceptions/domain.exception";
+import type { Prisma } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import type {
   SavedCardResponse,
@@ -78,7 +79,10 @@ export class StripeCardService {
     };
   }
 
-  async recordSetupIntent(setupIntent: Stripe.SetupIntent): Promise<void> {
+  async recordSetupIntent(
+    setupIntent: Stripe.SetupIntent,
+    tx?: Prisma.TransactionClient,
+  ): Promise<void> {
     const userId = setupIntent.metadata?.userId;
     const paymentMethodId =
       typeof setupIntent.payment_method === "string"
@@ -93,6 +97,14 @@ export class StripeCardService {
       return;
     }
 
+    const user = await (tx ?? this.prisma).user.findUnique({
+      where: { id: userId },
+    });
+
+    if (!user) {
+      return;
+    }
+
     const paymentMethod =
       await this.stripe.paymentMethods.retrieve(paymentMethodId);
     const card = paymentMethod.card;
@@ -101,7 +113,7 @@ export class StripeCardService {
       return;
     }
 
-    await this.prisma.user.updateMany({
+    await (tx ?? this.prisma).user.updateMany({
       where: { id: userId },
       data: {
         ...(customerId ? { stripeCustomerId: customerId } : {}),
