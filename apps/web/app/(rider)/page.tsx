@@ -6,12 +6,14 @@ import { ArrowRight, MapPin, Navigation } from "lucide-react"
 
 import { ActiveRideCard } from "@/components/app/active-ride-card"
 import { DriverLocationStatus } from "@/components/app/driver-location-status"
+import { PendingPaymentCard } from "@/components/app/pending-payment-card"
 import { PlaceSearch } from "@/components/app/place-search"
 import { RecentRidesCard } from "@/components/rider/recent-rides-card"
 import { RideMap } from "@/components/app/ride-map"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { useMapPlacePicker } from "@/hooks/use-map-place-picker"
+import { usePendingPayment } from "@/hooks/use-payments"
 import { useRideRealtimeSync } from "@/hooks/use-realtime"
 import {
   useActiveRide,
@@ -31,6 +33,7 @@ export default function HomePage() {
   const [dropoff, setDropoff] = useState<Place | null>(null)
   const activeRideQuery = useActiveRide()
   const activeRide = activeRideQuery.data?.ride ?? null
+  const pendingPaymentQuery = usePendingPayment()
   const driverLocationQuery = useRiderDriverLocation(activeRide)
   const nearbyDriversQuery = useNearbyDrivers(activeRide)
   const showDriverLocation =
@@ -164,55 +167,63 @@ export default function HomePage() {
                 )}
               </div>
             ) : (
-              <Card className="overflow-visible rounded-2xl p-6">
-                <div className="mb-5">
-                  <h2 className="text-lg font-semibold tracking-[-0.02em]">
-                    Book a ride
-                  </h2>
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    Enter your pickup and destination.
-                  </p>
-                </div>
-
-                <form onSubmit={handleChooseRide} className="space-y-3">
-                  <PlaceSearch
-                    id="home-pickup"
-                    label="Pickup location"
-                    placeholder="Pickup location"
-                    icon={MapPin}
-                    value={pickup}
-                    onValueChange={handlePickupChange}
-                    onFocus={() => setActiveTarget("pickup")}
+              <div className="space-y-3">
+                {pendingPaymentQuery.data?.payment && (
+                  <PendingPaymentCard
+                    key={pendingPaymentQuery.data.payment.id}
                   />
+                )}
 
-                  <div
-                    aria-hidden
-                    className="ml-4 h-5 border-l border-dashed border-border"
-                  />
+                <Card className="overflow-visible rounded-2xl p-6">
+                  <div className="mb-5">
+                    <h2 className="text-lg font-semibold tracking-[-0.02em]">
+                      Book a ride
+                    </h2>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      Enter your pickup and destination.
+                    </p>
+                  </div>
 
-                  <PlaceSearch
-                    id="home-destination"
-                    label="Destination"
-                    placeholder="Where to?"
-                    icon={Navigation}
-                    value={dropoff}
-                    onValueChange={handleDropoffChange}
-                    onFocus={() => setActiveTarget("dropoff")}
-                  />
-
-                  <Button
-                    type="submit"
-                    disabled={!canChooseRide}
-                    className="group h-11 w-full rounded-xl bg-signal text-[15px] font-semibold text-signal-foreground shadow-[0_1px_0_rgba(0,0,0,0.08)] hover:bg-signal/90 focus-visible:ring-signal/40"
-                  >
-                    Choose ride
-                    <ArrowRight
-                      aria-hidden="true"
-                      className="size-4 transition-transform group-hover:translate-x-0.5"
+                  <form onSubmit={handleChooseRide} className="space-y-3">
+                    <PlaceSearch
+                      id="home-pickup"
+                      label="Pickup location"
+                      placeholder="Pickup location"
+                      icon={MapPin}
+                      value={pickup}
+                      onValueChange={handlePickupChange}
+                      onFocus={() => setActiveTarget("pickup")}
                     />
-                  </Button>
-                </form>
-              </Card>
+
+                    <div
+                      aria-hidden
+                      className="ml-4 h-5 border-l border-dashed border-border"
+                    />
+
+                    <PlaceSearch
+                      id="home-destination"
+                      label="Destination"
+                      placeholder="Where to?"
+                      icon={Navigation}
+                      value={dropoff}
+                      onValueChange={handleDropoffChange}
+                      onFocus={() => setActiveTarget("dropoff")}
+                    />
+
+                    <Button
+                      type="submit"
+                      disabled={!canChooseRide}
+                      className="group h-11 w-full rounded-xl bg-signal text-[15px] font-semibold text-signal-foreground shadow-[0_1px_0_rgba(0,0,0,0.08)] hover:bg-signal/90 focus-visible:ring-signal/40"
+                    >
+                      Choose ride
+                      <ArrowRight
+                        aria-hidden="true"
+                        className="size-4 transition-transform group-hover:translate-x-0.5"
+                      />
+                    </Button>
+                  </form>
+                </Card>
+              </div>
             )}
           </div>
 
