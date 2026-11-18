@@ -1298,6 +1298,46 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /rides/{rideId}/arrival-route:
+    post:
+      tags:
+        - Rides
+      summary: Route from the driver's live location to pickup (R20)
+      description: |
+        Returns a road route from the supplied driver coordinate to the
+        pickup while the ride is `ACCEPTED` and the driver has not marked
+        arrival. The driver web view polls only after the driver moves at
+        least 50 metres and keeps the last good geometry on routing failure.
+        A ride assigned to another driver returns 404; a ride outside the
+        arrival phase returns `{ "route": null }`.
+      operationId: getRideArrivalRoute
+      x-endpoint-id: R20
+      x-implementation-status: implemented
+      x-required-role: DRIVER
+      parameters:
+        - $ref: '#/components/parameters/RideId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArrivalRouteRequest'
+      responses:
+        '200':
+          description: 'Arrival route, or `{ "route": null }` outside the arrival phase.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArrivalRouteResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /rides/{rideId}/driver-location:
     get:
       tags:
@@ -2921,6 +2961,56 @@ components:
           nullable: true
           allOf:
             - $ref: '#/components/schemas/DriverLocation'
+
+    ArrivalRouteRequest:
+      type: object
+      required:
+        - latitude
+        - longitude
+      properties:
+        latitude:
+          type: number
+          format: double
+          minimum: -90
+          maximum: 90
+          example: 30.0512
+        longitude:
+          type: number
+          format: double
+          minimum: -180
+          maximum: 180
+          example: 31.2411
+
+    ArrivalRouteResponse:
+      type: object
+      required:
+        - route
+      properties:
+        route:
+          type: object
+          nullable: true
+          description: >
+            Road route in GeoJSON `LineString` form, or `null` when the ride is
+            outside the arrival phase or routing is unavailable.
+          required:
+            - type
+            - coordinates
+          properties:
+            type:
+              type: string
+              enum:
+                - LineString
+            coordinates:
+              type: array
+              minItems: 2
+              description: Coordinates in `[longitude, latitude]` order.
+              items:
+                type: array
+                minItems: 2
+                maxItems: 2
+                items:
+                  type: number
+                  format: double
 
     NearbyDriverLocation:
       type: object

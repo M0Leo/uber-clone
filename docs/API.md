@@ -190,6 +190,7 @@ details:
 | `POST` | `/rides/:rideId/decline` | `DRIVER` | Decline or expire the current ride offer |
 | `POST` | `/rides/:rideId/accept` | `DRIVER` | Accept a ride |
 | `POST` | `/rides/:rideId/arrive` | `DRIVER` | Mark arrival at pickup |
+| `POST` | `/rides/:rideId/arrival-route` | `DRIVER` | Route from the driver's live location to pickup |
 | `POST` | `/rides/:rideId/start` | `DRIVER` | Start the trip |
 | `POST` | `/rides/:rideId/complete` | `DRIVER` | Complete the trip and settle payment |
 | `GET` | `/rides/:rideId/driver-location` | `RIDER` | Poll the assigned driver's live location |
@@ -1232,6 +1233,7 @@ type Rating = {
 | R16 | `POST` | `/rides/:rideId/arrive` | `DRIVER` | Mark arrival at pickup |
 | R17 | `GET` | `/rides/:rideId/driver-location` | `RIDER` | Poll the assigned driver's live location |
 | R18 | `GET` | `/rides/:rideId/nearby-drivers` | `RIDER` | List available drivers near the pickup while searching |
+| R20 | `POST` | `/rides/:rideId/arrival-route` | `DRIVER` | Route from the driver's live location to pickup |
 
 #### Planned
 
@@ -2110,6 +2112,46 @@ vehicle information are not exposed.
 
 **Errors:** `404 RIDE_NOT_FOUND` when the ride is not owned by the caller or is
 no longer `REQUESTED`.
+
+---
+
+#### R20 — `POST /rides/:rideId/arrival-route`
+
+**Role:** Assigned driver · **Status:** Implemented
+
+Returns a road route from a driver-supplied live coordinate to the ride's pickup
+while the ride is `ACCEPTED` and the driver has not marked arrival. The driver
+web view calls this only after the driver moves at least 50 metres, and keeps
+the last good geometry when routing is unavailable.
+
+**Request body**
+
+```json
+{
+  "latitude": 30.0512,
+  "longitude": 31.2411
+}
+```
+
+**Response — `200 OK`**
+
+```json
+{
+  "route": {
+    "type": "LineString",
+    "coordinates": [
+      [31.2411, 30.0512],
+      [31.2357, 30.0444]
+    ]
+  }
+}
+```
+
+`route` is `null` once the ride is no longer in the arrival phase, or when
+routing fails. A ride assigned to another driver is rejected rather than
+returning `null`.
+
+**Errors:** `404 DRIVER_PROFILE_NOT_FOUND`, `404 RIDE_NOT_FOUND`.
 
 ---
 
