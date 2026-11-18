@@ -6,7 +6,12 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
-import { ridesApi } from "@/lib/rides-api"
+import { useEffect, useState } from "react"
+import {
+  ridesApi,
+  type ArrivalRouteResponse,
+  type MapCoordinates,
+} from "@/lib/rides-api"
 import type {
   ActiveRideResponse,
   CompleteRideInput,
@@ -18,6 +23,25 @@ import type {
 import { useAuthStore } from "@/stores/auth-store"
 import { driverKeys } from "./use-driver-profile"
 
+const ARRIVAL_ROUTE_MOVE_THRESHOLD_M = 50
+const EARTH_RADIUS_M = 6_371_000
+
+function distanceMeters(left: MapCoordinates, right: MapCoordinates): number {
+  const toRadians = (degrees: number) => (degrees * Math.PI) / 180
+  const latitudeDelta = toRadians(right.latitude - left.latitude)
+  const longitudeDelta = toRadians(right.longitude - left.longitude)
+  const leftLatitude = toRadians(left.latitude)
+  const rightLatitude = toRadians(right.latitude)
+
+  const haversine =
+    Math.sin(latitudeDelta / 2) ** 2 +
+    Math.cos(leftLatitude) *
+      Math.cos(rightLatitude) *
+      Math.sin(longitudeDelta / 2) ** 2
+
+  return 2 * EARTH_RADIUS_M * Math.asin(Math.sqrt(haversine))
+}
+
 export const rideKeys = {
   all: ["rides"] as const,
   active: (userId: string | null | undefined) =>
@@ -28,6 +52,11 @@ export const rideKeys = {
     limit: number,
     status: RideStatus | undefined
   ) => ["rides", "history", userId, page, limit, status ?? "ALL"] as const,
+  arrivalRoute: (
+    rideId: string | null | undefined,
+    latitude: number | undefined,
+    longitude: number | undefined
+  ) => ["rides", "arrival-route", rideId, latitude, longitude] as const,
   driverLocation: (rideId: string | null | undefined) =>
     ["rides", "driver-location", rideId] as const,
   nearbyDrivers: (rideId: string | null | undefined) =>
@@ -112,6 +141,58 @@ export function useRiderDriverLocation(ride: Ride | null) {
     enabled: Boolean(token && rideId && isActive),
     refetchInterval: isActive ? 5_000 : false,
     select: (data) => (isActive ? data : { location: null }),
+  })
+}
+
+export function useArrivalRoute(
+  ride: Ride | null,
+  location: MapCoordinates | null
+) {
+  const token = useAuthStore((state) => state.accessToken)
+  const rideId = ride?.id ?? null
+  const isArriving = ride?.status === "ACCEPTED" && !ride.arrivedAt
+  const [routedLocation, setRoutedLocation] =
+    useState<MapCoordinates | null>(null)
+
+  useEffect(() => {
+    if (!location) {
+      setRoutedLocation(null)
+      return
+    }
+
+    setRoutedLocation((previous) => {
+      if (
+        previous &&
+        distanceMeters(previous, location) < ARRIVAL_ROUTE_MOVE_THRESHOLD_M
+      ) {
+        return previous
+      }
+
+      return {
+        latitude: location.latitude,
+        longitude: location.longitude,
+      }
+    })
+  }, [location?.latitude, location?.longitude])
+
+  const enabled = Boolean(token && rideId && isArriving && routedLocation)
+
+  return useQuery<ArrivalRouteResponse>({
+    queryKey: rideKeys.arrivalRoute(
+      rideId,
+      routedLocation?.latitude,
+      routedLocation?.longitude
+    ),
+    queryFn: () => {
+      if (!token || !rideId || !routedLocation) {
+        throw new Error("Not tracking an arriving driver")
+      }
+
+      return ridesApi.arrivalRoute(rideId, routedLocation, token)
+    },
+    enabled,
+    refetchInterval: enabled ? 30_000 : false,
+    select: (data) => (isArriving ? data : { route: null }),
   })
 }
 

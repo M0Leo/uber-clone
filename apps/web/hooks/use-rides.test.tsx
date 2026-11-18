@@ -7,6 +7,7 @@ import { ridesApi } from "@/lib/rides-api"
 import { useAuthStore } from "@/stores/auth-store"
 import {
   rideKeys,
+  useArrivalRoute,
   useNearbyDrivers,
   useRideHistory,
   useRiderDriverLocation,
@@ -14,12 +15,14 @@ import {
 
 vi.mock("@/lib/rides-api", () => ({
   ridesApi: {
+    arrivalRoute: vi.fn(),
     driverLocation: vi.fn(),
     history: vi.fn(),
     nearbyDrivers: vi.fn(),
   },
 }))
 
+const arrivalRouteMock = vi.mocked(ridesApi.arrivalRoute)
 const driverLocationMock = vi.mocked(ridesApi.driverLocation)
 const historyMock = vi.mocked(ridesApi.history)
 const nearbyDriversMock = vi.mocked(ridesApi.nearbyDrivers)
@@ -51,9 +54,18 @@ const historyResponse = {
   ],
   meta: { page: 1, limit: 3, total: 1, totalPages: 1 },
 }
+const arrivalRouteResponse = {
+  route: {
+    type: "LineString" as const,
+    coordinates: [
+      [31.2, 30.0],
+      [31.2357, 30.0444],
+    ] as [number, number][],
+  },
+}
 
-function ride(status: RideStatus): Ride {
-  return { id: "ride-1", status } as Ride
+function ride(status: RideStatus, arrivedAt: string | null = null): Ride {
+  return { id: "ride-1", status, arrivedAt } as Ride
 }
 
 function createClient(): QueryClient {
@@ -71,6 +83,8 @@ function wrapper(client: QueryClient) {
 }
 
 beforeEach(() => {
+  arrivalRouteMock.mockReset()
+  arrivalRouteMock.mockResolvedValue(arrivalRouteResponse)
   driverLocationMock.mockReset()
   driverLocationMock.mockResolvedValue(locationResponse)
   historyMock.mockReset()
@@ -222,5 +236,85 @@ describe("useNearbyDrivers", () => {
 
     await waitFor(() => expect(result.current.data).toEqual({ drivers: [] }))
     expect(nearbyDriversMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("useArrivalRoute", () => {
+  const driverLocation = { latitude: 30, longitude: 31.2 }
+
+  it.each(["REQUESTED", "IN_PROGRESS", "COMPLETED", "CANCELLED"] as const)(
+    "is disabled for %s rides",
+    async (status) => {
+      const client = createClient()
+      const { result } = renderHook(
+        () => useArrivalRoute(ride(status), driverLocation),
+        { wrapper: wrapper(client) }
+      )
+
+      await waitFor(() => expect(result.current.fetchStatus).toBe("idle"))
+      expect(arrivalRouteMock).not.toHaveBeenCalled()
+    }
+  )
+
+  it("is disabled after the driver has arrived", async () => {
+    const client = createClient()
+    const { result } = renderHook(
+      () =>
+        useArrivalRoute(
+          ride("ACCEPTED", "2026-11-18T10:00:00.000Z"),
+          driverLocation
+        ),
+      { wrapper: wrapper(client) }
+    )
+
+    await waitFor(() => expect(result.current.fetchStatus).toBe("idle"))
+    expect(arrivalRouteMock).not.toHaveBeenCalled()
+  })
+
+  it("is disabled without a live driver location", async () => {
+    const client = createClient()
+    const { result } = renderHook(
+      () => useArrivalRoute(ride("ACCEPTED"), null),
+      { wrapper: wrapper(client) }
+    )
+
+    await waitFor(() => expect(result.current.fetchStatus).toBe("idle"))
+    expect(arrivalRouteMock).not.toHaveBeenCalled()
+  })
+
+  it("loads the route for an accepted ride before arrival", async () => {
+    const client = createClient()
+    const { result } = renderHook(
+      () => useArrivalRoute(ride("ACCEPTED"), driverLocation),
+      { wrapper: wrapper(client) }
+    )
+
+    await waitFor(() => expect(result.current.data).toEqual(arrivalRouteResponse))
+    expect(arrivalRouteMock).toHaveBeenCalledWith(
+      "ride-1",
+      driverLocation,
+      "token"
+    )
+  })
+
+  it("keeps the same query until the driver moves at least 50 metres", async () => {
+    const client = createClient()
+    const activeRide = ride("ACCEPTED")
+    const { rerender } = renderHook(
+      ({ location }: { location: { latitude: number; longitude: number } }) =>
+        useArrivalRoute(activeRide, location),
+      {
+        wrapper: wrapper(client),
+        initialProps: { location: { latitude: 30, longitude: 31.2 } },
+      }
+    )
+
+    await waitFor(() => expect(arrivalRouteMock).toHaveBeenCalledTimes(1))
+
+    rerender({ location: { latitude: 30.0002, longitude: 31.2 } })
+    await waitFor(() => expect(arrivalRouteMock).toHaveBeenCalledTimes(1))
+
+    rerender({ location: { latitude: 30.0006, longitude: 31.2 } })
+    await waitFor(() => expect(arrivalRouteMock).toHaveBeenCalledTimes(2))
   })
 })

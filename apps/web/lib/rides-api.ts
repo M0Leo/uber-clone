@@ -11,8 +11,18 @@ import type {
   Ride,
   RideCompletionResponse,
   RideHistoryQuery,
+  RouteGeometry,
   UpdateRideFareInput,
 } from "./ride-types"
+
+export type MapCoordinates = {
+  latitude: number
+  longitude: number
+}
+
+export type ArrivalRouteResponse = {
+  route: RouteGeometry | null
+}
 function rideHistoryQuery(query: RideHistoryQuery): string {
   const params = new URLSearchParams()
 
@@ -114,6 +124,21 @@ export const ridesApi = {
       body: input,
       token,
     })
+  },
+
+  arrivalRoute(
+    rideId: string,
+    location: MapCoordinates,
+    token: string
+  ) {
+    return apiRequest<ArrivalRouteResponse>(
+      `/rides/${rideId}/arrival-route`,
+      {
+        method: "POST",
+        body: location,
+        token,
+      }
+    )
   },
 
   driverLocation(rideId: string, token: string) {
