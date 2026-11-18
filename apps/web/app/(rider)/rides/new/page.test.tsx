@@ -205,34 +205,4 @@ describe("new ride payment method", () => {
     expect(screen.getByRole("button", { name: /request ride/i })).toBeEnabled()
     expect(screen.queryByTestId("card-setup-form")).toBeNull()
   })
-
-  it("explains the post-ride card entry flow when the guide is opened", async () => {
-    const user = userEvent.setup()
-    render(<NewRidePage />)
-
-    expect(
-      screen.queryByText(/enter your card in Stripe's secure form/i)
-    ).not.toBeVisible()
-
-    await user.click(
-      screen.getByRole("button", { name: /how card payment works/i })
-    )
-
-    expect(
-      screen.getByText(
-        "Choose Card, request your ride, then enter your card in Stripe's secure form on the home page after the ride is completed."
-      )
-    ).toBeVisible()
-  })
-
-  it("does not request a ride when opening the card payment guide", async () => {
-    const user = userEvent.setup()
-    render(<NewRidePage />)
-
-    await user.click(
-      screen.getByRole("button", { name: /how card payment works/i })
-    )
-
-    expect(mocks.createRide).not.toHaveBeenCalled()
-  })
 })

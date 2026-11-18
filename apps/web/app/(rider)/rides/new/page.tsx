@@ -14,12 +14,14 @@ import {
   RotateCcw,
 } from "lucide-react"
 
+import { CardSetupForm } from "@/components/app/card-setup-form"
 import { PlaceSearch } from "@/components/app/place-search"
 import { RideMap } from "@/components/app/ride-map"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { useSavedCard } from "@/hooks/use-payments"
 import { useMapPlacePicker } from "@/hooks/use-map-place-picker"
 import { useCreateRide, useRideEstimate } from "@/hooks/use-rides"
 import { ApiError } from "@/lib/api-client"
@@ -38,11 +40,13 @@ export default function NewRidePage() {
   const [dropoff, setDropoff] = useState<Place | null>(null)
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH")
   const [cardGuideOpen, setCardGuideOpen] = useState(false)
+  const [showCardSetup, setShowCardSetup] = useState(false)
   const [fareDraft, setFareDraft] = useState("")
   const [fareTouched, setFareTouched] = useState(false)
   const [formResetKey, setFormResetKey] = useState(0)
   const estimate = useRideEstimate(pickup, dropoff)
   const createRide = useCreateRide()
+  const savedCard = useSavedCard()
   const { activeTarget, setActiveTarget, isResolving, handleMapClick, reset } =
     useMapPlacePicker({
       dropoff,
@@ -61,6 +65,13 @@ export default function NewRidePage() {
     pickup.latitude === dropoff.latitude &&
     pickup.longitude === dropoff.longitude
   const hasRoute = pickup !== null && dropoff !== null && !samePlace
+  const savedCardDetails = savedCard.data?.card ?? null
+  const hasSavedCard = savedCardDetails !== null
+  const needsCardSetup =
+    paymentMethod === "STRIPE" &&
+    (savedCard.isLoading || showCardSetup || !hasSavedCard)
+  const showSetupForm =
+    paymentMethod === "STRIPE" && (showCardSetup || !hasSavedCard)
   const suggestedFare =
     estimate.data !== undefined
       ? Math.max(1, Math.round(Number(estimate.data.estimatedFare)))
@@ -86,6 +97,7 @@ export default function NewRidePage() {
     !estimate.isFetching &&
     !createRide.isPending &&
     !isResolving &&
+    !needsCardSetup &&
     fareIsValid
   )
   const isActiveRideError =
@@ -171,6 +183,7 @@ export default function NewRidePage() {
       estimate.isError ||
       estimate.isFetching ||
       isResolving ||
+      needsCardSetup ||
       !fareIsValid ||
       createRide.isPending
     ) {
@@ -406,7 +419,10 @@ export default function NewRidePage() {
                       name="paymentMethod"
                       value="CASH"
                       checked={paymentMethod === "CASH"}
-                      onChange={() => setPaymentMethod("CASH")}
+                      onChange={() => {
+                        setPaymentMethod("CASH")
+                        setShowCardSetup(false)
+                      }}
                       className="mt-1 size-4 accent-[var(--signal)]"
                     />
                     <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
@@ -443,10 +459,42 @@ export default function NewRidePage() {
                     <span className="min-w-0">
                       <span className="block font-medium">Card</span>
                       <span className="block text-xs text-muted-foreground">
-                        Card details are entered securely after the ride
+                        {hasSavedCard && savedCardDetails
+                          ? `${savedCardDetails.brand.charAt(0).toUpperCase()}${savedCardDetails.brand.slice(1)} •••• ${savedCardDetails.last4}`
+                          : "Save your card securely before requesting"}
                       </span>
                     </span>
                   </label>
+
+                  {paymentMethod === "STRIPE" && showSetupForm && (
+                    <div className="ml-7 rounded-xl border bg-background/60 p-3">
+                      <CardSetupForm
+                        onSaved={() => {
+                          setShowCardSetup(false)
+                          void savedCard.refetch()
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  {paymentMethod === "STRIPE" &&
+                    hasSavedCard &&
+                    savedCardDetails &&
+                    !showSetupForm && (
+                      <div className="ml-7 flex items-center justify-between gap-3 rounded-xl border bg-background/60 p-3">
+                        <p className="text-sm font-medium">
+                          {`${savedCardDetails.brand.charAt(0).toUpperCase()}${savedCardDetails.brand.slice(1)} •••• ${savedCardDetails.last4}`}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setShowCardSetup(true)}
+                          disabled={createRide.isPending}
+                          className="text-xs font-medium text-muted-foreground underline underline-offset-4 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+                        >
+                          Change card
+                        </button>
+                      </div>
+                    )}
 
                   <div className="ml-7 mt-2.5">
                     <button
