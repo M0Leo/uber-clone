@@ -1,10 +1,17 @@
 import { act, render, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import type { RouteGeometry } from "@/lib/ride-types"
 import { RideMap } from "./ride-map"
 
 const { mapInstances, markerInstances } = vi.hoisted(() => ({
-  mapInstances: [] as Array<{ emit: (event: string) => void }>,
+  mapInstances: [] as Array<{
+    emit: (event: string) => void
+    fitBoundsCalls: unknown[]
+    sourceIds: string[]
+    layerIds: string[]
+    setDataCalls: Array<{ id: string; data: unknown }>
+  }>,
   markerInstances: [] as Array<{
     lngLat: [number, number] | null
     element: HTMLElement | null
@@ -25,6 +32,11 @@ vi.mock("maplibre-gl", () => {
 
   class MockMap {
     private listeners = new Map<string, Set<() => void>>()
+    private sources = new Map<string, { setData: (data: unknown) => void }>()
+    fitBoundsCalls: unknown[] = []
+    sourceIds: string[] = []
+    layerIds: string[] = []
+    setDataCalls: Array<{ id: string; data: unknown }> = []
 
     constructor(_options: unknown) {
       mapInstances.push(this)
@@ -59,12 +71,24 @@ vi.mock("maplibre-gl", () => {
     isStyleLoaded() {
       return true
     }
-    getSource() {
-      return undefined
+    getSource(id: string) {
+      return this.sources.get(id)
     }
-    addSource() {}
-    addLayer() {}
-    fitBounds() {}
+    addSource(id: string, spec: { data: unknown }) {
+      this.sourceIds.push(id)
+      this.sources.set(id, {
+        setData: (data: unknown) => {
+          this.setDataCalls.push({ id, data })
+        },
+      })
+      this.setDataCalls.push({ id, data: spec.data })
+    }
+    addLayer(options: { id: string }) {
+      this.layerIds.push(options.id)
+    }
+    fitBounds(bounds: unknown, options?: unknown) {
+      this.fitBoundsCalls.push({ bounds, options })
+    }
     easeTo() {}
     remove() {}
   }
@@ -188,6 +212,50 @@ describe("RideMap", () => {
     expect(markerInstances).toHaveLength(2)
   })
 
+  it("refits when the route changes while its endpoints stay the same", async () => {
+    const firstRoute: RouteGeometry = {
+      type: "LineString",
+      coordinates: [
+        [31, 30],
+        [31.05, 30.02],
+        [31.1, 30.1],
+      ],
+    }
+    const secondRoute: RouteGeometry = {
+      type: "LineString",
+      coordinates: [
+        [31, 30],
+        [31.07, 30.04],
+        [31.1, 30.1],
+      ],
+    }
+
+    const { rerender } = render(<RideMap route={firstRoute} />)
+
+    act(() => {
+      mapInstances[0]?.emit("load")
+    })
+
+    await waitFor(() =>
+      expect(mapInstances[0]?.fitBoundsCalls).toHaveLength(1)
+    )
+
+    rerender(<RideMap route={secondRoute} />)
+
+    await waitFor(() =>
+      expect(mapInstances[0]?.fitBoundsCalls).toHaveLength(2)
+    )
+    expect(
+      mapInstances[0]?.setDataCalls.filter(
+        (call) => call.id === "ride-route"
+      ).at(-1)?.data
+    ).toEqual({
+      type: "Feature",
+      properties: {},
+      geometry: secondRoute,
+    })
+  })
+
   it("removes nearby driver markers when the list empties", async () => {
     const { rerender } = render(
       <RideMap
@@ -218,6 +286,77 @@ describe("RideMap", () => {
 
     await waitFor(() =>
       expect(markerInstances.every((marker) => marker.removed)).toBe(true)
+    )
+  })
+
+  it("adds a distinct arrival route layer from the supplied geometry", async () => {
+    const arrivalRoute: RouteGeometry = {
+      type: "LineString",
+      coordinates: [
+        [31.2, 30.0],
+        [31.2357, 30.0444],
+      ],
+    }
+
+    render(<RideMap arrivalRoute={arrivalRoute} />)
+
+    act(() => {
+      mapInstances[0]?.emit("load")
+    })
+
+    await waitFor(() =>
+      expect(mapInstances[0]?.sourceIds).toContain("ride-arrival-route")
+    )
+    expect(mapInstances[0]?.layerIds).toContain("ride-arrival-route-line")
+    expect(
+      mapInstances[0]?.setDataCalls.find(
+        (call) => call.id === "ride-arrival-route"
+      )?.data
+    ).toEqual({
+      type: "Feature",
+      properties: {},
+      geometry: arrivalRoute,
+    })
+  })
+
+  it("refits once when the arrival route first appears", async () => {
+    const arrivalRoute: RouteGeometry = {
+      type: "LineString",
+      coordinates: [
+        [31.2, 30.0],
+        [31.2357, 30.0444],
+      ],
+    }
+    const pickup = {
+      latitude: 30.0444,
+      longitude: 31.2357,
+      address: "Pickup",
+    }
+    const dropoff = {
+      latitude: 30.0626,
+      longitude: 31.2497,
+      address: "Dropoff",
+    }
+    const { rerender } = render(<RideMap pickup={pickup} dropoff={dropoff} />)
+
+    act(() => {
+      mapInstances[0]?.emit("load")
+    })
+
+    await waitFor(() =>
+      expect(mapInstances[0]?.fitBoundsCalls).toHaveLength(1)
+    )
+
+    rerender(
+      <RideMap
+        pickup={pickup}
+        dropoff={dropoff}
+        arrivalRoute={arrivalRoute}
+      />
+    )
+
+    await waitFor(() =>
+      expect(mapInstances[0]?.fitBoundsCalls).toHaveLength(2)
     )
   })
 })

@@ -15,6 +15,7 @@ import {
 } from "maplibre-gl"
 import "maplibre-gl/dist/maplibre-gl.css"
 
+import { arrivalRouteKey, routeGeometryKey } from "@/lib/map-route"
 import type { MapCoordinates, MapTarget } from "@/lib/map-types"
 import type {
   NearbyDriverLocation,
@@ -30,6 +31,8 @@ const DEFAULT_ZOOM = 12
 const ROUTE_SOURCE_ID = "ride-route"
 const ROUTE_CASING_LAYER_ID = "ride-route-casing"
 const ROUTE_LAYER_ID = "ride-route-line"
+const ARRIVAL_ROUTE_SOURCE_ID = "ride-arrival-route"
+const ARRIVAL_ROUTE_LAYER_ID = "ride-arrival-route-line"
 
 const EMPTY_ROUTE = {
   type: "FeatureCollection" as const,
@@ -42,6 +45,7 @@ interface RideMapProps {
   pickup?: Place | null
   dropoff?: Place | null
   route?: RouteGeometry | null
+  arrivalRoute?: RouteGeometry | null
   driverLocation?: MapCoordinates | null
   nearbyDrivers?: NearbyDriverLocation[]
   activeTarget?: MapTarget
@@ -92,6 +96,7 @@ export function RideMap({
   pickup = null,
   dropoff = null,
   route = null,
+  arrivalRoute = null,
   driverLocation = null,
   nearbyDrivers = EMPTY_NEARBY_DRIVERS,
   activeTarget = "pickup",
@@ -110,6 +115,7 @@ export function RideMap({
   const onMapClickRef = useRef(onMapClick)
   const latestPlaces = useRef({ pickup, dropoff })
   const latestRoute = useRef(route)
+  const latestArrivalRoute = useRef(arrivalRoute)
   const [isReady, setIsReady] = useState(false)
   const [hasError, setHasError] = useState(false)
   const [styleVersion, setStyleVersion] = useState(0)
@@ -128,11 +134,8 @@ export function RideMap({
         `${driver.driverId}:${driver.latitude},${driver.longitude}:${driver.updatedAt}`
     )
     .join("|")
-  const firstRoutePoint = route?.coordinates[0]
-  const lastRoutePoint = route?.coordinates[route.coordinates.length - 1]
-  const routeKey = route
-    ? `${route.coordinates.length}:${firstRoutePoint?.join(",") ?? ""}:${lastRoutePoint?.join(",") ?? ""}`
-    : ""
+  const routeKey = routeGeometryKey(route)
+  const arrivalKey = arrivalRouteKey(arrivalRoute)
 
   useEffect(() => {
     onMapClickRef.current = onMapClick
@@ -145,6 +148,10 @@ export function RideMap({
   useEffect(() => {
     latestRoute.current = route
   }, [route])
+
+  useEffect(() => {
+    latestArrivalRoute.current = arrivalRoute
+  }, [arrivalRoute])
 
   useEffect(() => {
     if (!mapContainer.current || mapInstance.current) return
@@ -318,6 +325,52 @@ export function RideMap({
 
     const map = mapInstance.current
 
+    if (!map || !map.isStyleLoaded()) return
+
+    const dark = resolvedTheme === "dark"
+    const arrivalData = arrivalRoute
+      ? {
+          type: "Feature" as const,
+          properties: {},
+          geometry: arrivalRoute,
+        }
+      : EMPTY_ROUTE
+    const existing = map.getSource(
+      ARRIVAL_ROUTE_SOURCE_ID
+    ) as GeoJSONSource | undefined
+
+    if (existing) {
+      existing.setData(arrivalData)
+      return
+    }
+
+    map.addSource(ARRIVAL_ROUTE_SOURCE_ID, {
+      type: "geojson",
+      data: arrivalData,
+    })
+
+    map.addLayer({
+      id: ARRIVAL_ROUTE_LAYER_ID,
+      type: "line",
+      source: ARRIVAL_ROUTE_SOURCE_ID,
+      layout: {
+        "line-cap": "round",
+        "line-join": "round",
+      },
+      paint: {
+        "line-color": dark ? "#fbbf24" : "#b45309",
+        "line-width": ["interpolate", ["linear"], ["zoom"], 8, 3, 14, 4.5],
+        "line-opacity": 0.95,
+        "line-dasharray": [2, 2],
+      },
+    })
+  }, [arrivalRoute, isReady, resolvedTheme, styleVersion])
+
+  useEffect(() => {
+    if (!isReady) return
+
+    const map = mapInstance.current
+
     if (!map) return
 
     const currentPickup = latestPlaces.current.pickup
@@ -464,19 +517,21 @@ export function RideMap({
     const currentPickup = latestPlaces.current.pickup
     const currentDropoff = latestPlaces.current.dropoff
     const routeCoordinates = latestRoute.current?.coordinates
+    const arrivalCoordinates = latestArrivalRoute.current?.coordinates ?? []
     const endpointCoordinates = [currentPickup, currentDropoff]
       .filter((place): place is Place => place !== null)
       .map((place): [number, number] => [place.longitude, place.latitude])
-    const coordinates =
+    const baseCoordinates =
       routeCoordinates && routeCoordinates.length >= 2
         ? routeCoordinates
         : endpointCoordinates
+    const coordinates = [...baseCoordinates, ...arrivalCoordinates]
 
     if (coordinates.length === 0) {
       return
     }
 
-    const nextFitKey = `${pickupKey}|${dropoffKey}|${routeKey}`
+    const nextFitKey = `${pickupKey}|${dropoffKey}|${routeKey}|${arrivalKey}`
 
     if (lastFitKey.current === nextFitKey) {
       return
@@ -484,7 +539,7 @@ export function RideMap({
 
     lastFitKey.current = nextFitKey
     fitMapToCoordinates(map, coordinates)
-  }, [dropoffKey, isReady, pickupKey, routeKey])
+  }, [arrivalKey, dropoffKey, isReady, pickupKey, routeKey])
 
   return (
     <div className="relative h-full min-h-125 w-full">

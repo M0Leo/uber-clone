@@ -17,7 +17,12 @@ import { Button, buttonVariants } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { useDriverLocation } from "@/components/driver/driver-location-context"
 import type { DriverLocationState } from "@/hooks/use-driver-location"
-import { useArriveRide, useCompleteRide, useStartRide } from "@/hooks/use-rides"
+import {
+  useArrivalRoute,
+  useArriveRide,
+  useCompleteRide,
+  useStartRide,
+} from "@/hooks/use-rides"
 import { formatUpdatedAgo, formatWholeEgp } from "@/lib/format"
 import type {
   CompleteRideInput,
@@ -37,6 +42,7 @@ interface ActiveDriveProps {
 export function ActiveDrive({ ride, onCompleted }: ActiveDriveProps) {
   const router = useRouter()
   const location = useDriverLocation()
+  const arrivalRouteQuery = useArrivalRoute(ride, location.coordinates)
   const arriveRide = useArriveRide()
   const startRide = useStartRide()
   const completeRide = useCompleteRide()
@@ -47,6 +53,10 @@ export function ActiveDrive({ ride, onCompleted }: ActiveDriveProps) {
   const [completionError, setCompletionError] = useState<string | null>(null)
   const isArrived = ride.status === "ACCEPTED" && ride.arrivedAt !== null
   const isInProgress = ride.status === "IN_PROGRESS"
+  const arrivalRoute =
+    ride.status === "ACCEPTED" && !isArrived
+      ? (arrivalRouteQuery.data?.route ?? null)
+      : null
   const actionError =
     mutationError(arriveRide.error) ?? mutationError(startRide.error)
 
@@ -160,7 +170,7 @@ export function ActiveDrive({ ride, onCompleted }: ActiveDriveProps) {
             <div className="flex flex-col gap-2 sm:flex-row">
               {ride.status === "ACCEPTED" && (
                 <a
-                  href={mapsDirectionsUrl(ride)}
+                  href={mapsDirectionsUrl(ride, location.coordinates)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className={cn(
@@ -245,6 +255,7 @@ export function ActiveDrive({ ride, onCompleted }: ActiveDriveProps) {
           pickup={ride.pickup}
           dropoff={ride.dropoff}
           route={ride.route}
+          arrivalRoute={arrivalRoute}
           driverLocation={location.coordinates}
         />
       </section>
@@ -380,8 +391,15 @@ function statusCopy(ride: Ride): { title: string; description: string } {
   }
 }
 
-function mapsDirectionsUrl(ride: Ride): string {
-  return `https://www.google.com/maps/dir/?api=1&destination=${ride.pickup.latitude},${ride.pickup.longitude}`
+function mapsDirectionsUrl(
+  ride: Ride,
+  origin: { latitude: number; longitude: number } | null
+): string {
+  const originParam = origin
+    ? `&origin=${origin.latitude},${origin.longitude}`
+    : ""
+
+  return `https://www.google.com/maps/dir/?api=1${originParam}&destination=${ride.pickup.latitude},${ride.pickup.longitude}`
 }
 
 function errorMessage(error: unknown, fallback: string): string {

@@ -14,6 +14,7 @@ import { ActiveDrive } from "./active-drive"
 const {
   pushMock,
   activeRideQueryMock,
+  arrivalRouteQueryMock,
   arriveMutateMock,
   startMutateMock,
   completeMutateAsyncMock,
@@ -23,6 +24,7 @@ const {
 } = vi.hoisted(() => ({
   pushMock: vi.fn(),
   activeRideQueryMock: vi.fn(),
+  arrivalRouteQueryMock: vi.fn(),
   arriveMutateMock: vi.fn(),
   startMutateMock: vi.fn(),
   completeMutateAsyncMock: vi.fn(),
@@ -52,6 +54,7 @@ vi.mock("@/components/driver/driver-location-context", () => ({
 
 vi.mock("@/hooks/use-rides", () => ({
   useActiveRide: activeRideQueryMock,
+  useArrivalRoute: arrivalRouteQueryMock,
   useArriveRide: () => ({
     mutate: arriveMutateMock,
     isPending: false,
@@ -76,6 +79,13 @@ const route: RouteGeometry = {
     [31.2357, 30.0444],
     [31.2427, 30.0535],
     [31.2497, 30.0626],
+  ],
+}
+const arrivalRoute: RouteGeometry = {
+  type: "LineString",
+  coordinates: [
+    [31.24, 30.05],
+    [31.2357, 30.0444],
   ],
 }
 
@@ -194,6 +204,8 @@ function recentLocation() {
 beforeEach(() => {
   pushMock.mockReset()
   activeRideQueryMock.mockReset()
+  arrivalRouteQueryMock.mockReset()
+  arrivalRouteQueryMock.mockReturnValue({ data: { route: arrivalRoute } })
   arriveMutateMock.mockReset()
   startMutateMock.mockReset()
   completeMutateAsyncMock.mockReset()
@@ -231,6 +243,29 @@ describe("ActiveDrive", () => {
     )
   })
 
+  it("passes the driver-to-pickup route to the map while heading to pickup", () => {
+    const activeRide = ride()
+    render(<ActiveDrive ride={activeRide} />)
+
+    expect(arrivalRouteQueryMock).toHaveBeenCalledWith(
+      activeRide,
+      recentLocation().coordinates
+    )
+    expect(rideMapPropsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ arrivalRoute })
+    )
+  })
+
+  it("does not show an arrival route after the driver has arrived", () => {
+    render(
+      <ActiveDrive ride={ride({ arrivedAt: "2026-11-05T09:58:00.000Z" })} />
+    )
+
+    expect(rideMapPropsMock).toHaveBeenCalledWith(
+      expect.objectContaining({ arrivalRoute: null })
+    )
+  })
+
   it("shows pickup actions for an accepted ride without arrival", () => {
     render(<ActiveDrive ride={ride()} />)
 
@@ -239,7 +274,7 @@ describe("ActiveDrive", () => {
     ).toBeVisible()
     expect(screen.getByRole("link", { name: /navigate/i })).toHaveAttribute(
       "href",
-      "https://www.google.com/maps/dir/?api=1&destination=30.0444,31.2357"
+      "https://www.google.com/maps/dir/?api=1&origin=30.05,31.24&destination=30.0444,31.2357"
     )
     expect(
       screen.getByRole("button", { name: /mark as arrived/i })
