@@ -2408,10 +2408,14 @@ Return the caller's newest actionable Stripe payment (`PENDING`, `PROCESSING`,
 
 **Role:** `DRIVER` · **Status:** Implemented
 
-Creates or reuses a Stripe Express account for the authenticated driver, then
-returns a short-lived Stripe-hosted onboarding link. Bank details are entered
-only in Stripe's hosted form; this API never receives them. The link uses the
-configured return and refresh URLs.
+Creates or reuses a Stripe Accounts v2 connected account with an Express
+dashboard for the authenticated driver, then returns a short-lived Stripe-hosted
+onboarding link. The account uses the `recipient` configuration with the
+`stripe_balance.stripe_transfers` capability for destination charges, and sets
+fee and loss responsibility to the platform. `STRIPE_CONNECT_COUNTRY` supplies
+the account country and defaults to `US`. Bank details are entered only in
+Stripe's hosted form; this API never receives them. The link uses the configured
+return and refresh URLs.
 
 **Response — `200 OK`**
 
@@ -3014,6 +3018,7 @@ remaining rows are future settings):
 | `STRIPE_SECRET_KEY` | For Stripe rides | — | Stripe server key for PaymentIntents, Connect accounts, and destination charges |
 | `STRIPE_WEBHOOK_SECRET` | For Stripe rides | — | Verifies `Stripe-Signature` on P7 |
 | `STRIPE_PUBLISHABLE_KEY` | For Stripe rides | — | Returned by P3 so the web app can mount Stripe.js / Payment Element |
+| `STRIPE_CONNECT_COUNTRY` | For driver payouts | `US` | Two-letter country for Accounts v2 connected accounts; use your Stripe platform country |
 | `STRIPE_CONNECT_REFRESH_URL` | For driver payouts | — | Absolute URL Stripe uses when an onboarding link expires |
 | `STRIPE_CONNECT_RETURN_URL` | For driver payouts | — | Absolute URL Stripe redirects to after onboarding |
 | `PAYMENTS_OUTBOX_POLL_MS` | No | `1000` | Interval between outbox dispatcher batches |
@@ -3044,6 +3049,32 @@ and `account.updated`. Stripe must be able to reach the endpoint publicly; the
 raw body is required for signature verification. BullMQ uses `REDIS_URL` and the
 `post-payment` queue. Set `STRIPE_CONNECT_REFRESH_URL` and
 `STRIPE_CONNECT_RETURN_URL` before calling P9; both must be absolute URLs.
+
+#### Stripe Dashboard setup
+
+Do this once in test mode, then repeat in live mode when you are ready:
+
+1. Open **Connect** in the Stripe Dashboard
+   (`https://dashboard.stripe.com/test/connect`) and finish Connect platform
+   onboarding if Stripe prompts you. Set `STRIPE_CONNECT_COUNTRY` to the same
+   two-letter country as your Stripe platform account (the default is `US`).
+2. If Stripe shows the **Accounts v2** recommendation or opt-in, accept it. If
+   you do not see it under Connect settings, open **Settings → Previews**
+   (`https://dashboard.stripe.com/test/settings/previews`) and enable the
+   Accounts v2 preview / **Reusable payment methods for Global Payouts** toggle.
+   The app already creates accounts with `POST /v2/core/accounts`; disabling the
+   `POST /v1/accounts` support policy does not break onboarding, status reads,
+   or `account.updated` webhooks.
+3. Open **Developers → Webhooks → Add endpoint**, use the public API URL
+   `POST https://<api-host>/payments/webhook`, and select the six events listed
+   above. Copy the endpoint's signing secret into `STRIPE_WEBHOOK_SECRET`.
+4. Keep `STRIPE_CONNECT_RETURN_URL` and `STRIPE_CONNECT_REFRESH_URL` as absolute
+   URLs to your driver earnings page. P9 sends them to Stripe on each onboarding
+   call; they do not need to be configured elsewhere in the Dashboard.
+5. Restart the API, open the driver payment setup page, and click **Set up
+   payouts**. The Stripe-hosted onboarding page should open without the Accounts
+   v1 recommendation. Use test data only in test mode (for example card
+   `4242 4242 4242 4242` for a rider payment).
 
 Dispatch radius (3 km), candidate cap (25), offer TTL (15 s), heartbeat
 freshness (30 s), heartbeat interval (10 s), scheduler tick (1 s), and heartbeat

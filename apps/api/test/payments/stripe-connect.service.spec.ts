@@ -44,7 +44,10 @@ function driverRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function createService(driver = driverRow()) {
+function createService(
+  driver = driverRow(),
+  configOverrides: Record<string, string> = {}
+) {
   const prisma = {
     driver: {
       findUnique: jest.fn().mockResolvedValue(driver),
@@ -66,9 +69,20 @@ function createService(driver = driverRow()) {
     accountLinks: {
       create: jest.fn().mockResolvedValue({ url: "https://connect.stripe.com/setup" }),
     },
+    v2: {
+      core: {
+        accounts: {
+          create: jest.fn().mockResolvedValue({ id: "acct_new" }),
+        },
+      },
+    },
   };
   const config = {
     get: jest.fn((key: string) => {
+      if (key in configOverrides) {
+        return configOverrides[key];
+      }
+
       if (key === "STRIPE_CONNECT_REFRESH_URL") {
         return "http://localhost:3000/driver/earnings?connect=refresh";
       }
@@ -115,7 +129,7 @@ describe("StripeConnectService", () => {
     expect(prisma.driver.update).not.toHaveBeenCalled();
   });
 
-  it("creates an Express account and stores its id when none exists", async () => {
+  it("creates a v2 Express-dashboard recipient account for destination charges", async () => {
     const { service, stripe, prisma } = createService(
       driverRow({ stripeAccountId: null })
     );
@@ -123,17 +137,47 @@ describe("StripeConnectService", () => {
     await expect(
       service.ensureAccount("driver-1", "driver@example.com")
     ).resolves.toEqual({ accountId: "acct_new" });
-    expect(stripe.accounts.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "express",
-        email: "driver@example.com",
-        metadata: { driverId: "driver-1" },
-      })
-    );
+    expect(stripe.v2.core.accounts.create).toHaveBeenCalledWith({
+      contact_email: "driver@example.com",
+      dashboard: "express",
+      identity: { country: "US", entity_type: "individual" },
+      configuration: {
+        recipient: {
+          capabilities: {
+            stripe_balance: {
+              stripe_transfers: { requested: true },
+            },
+          },
+        },
+      },
+      defaults: {
+        responsibilities: {
+          fees_collector: "application",
+          losses_collector: "application",
+        },
+      },
+      metadata: { driverId: "driver-1" },
+    });
+    expect(stripe.accounts.create).not.toHaveBeenCalled();
     expect(prisma.driver.update).toHaveBeenCalledWith({
       where: { id: "driver-1" },
       data: { stripeAccountId: "acct_new" },
     });
+  });
+
+  it("uses the configured country for v2 connected accounts", async () => {
+    const { service, stripe } = createService(
+      driverRow({ stripeAccountId: null }),
+      { STRIPE_CONNECT_COUNTRY: "DE" }
+    );
+
+    await service.ensureAccount("driver-1", "driver@example.com");
+
+    expect(stripe.v2.core.accounts.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identity: { country: "DE", entity_type: "individual" },
+      })
+    );
   });
 
   it("creates an onboarding link for the driver's account", async () => {

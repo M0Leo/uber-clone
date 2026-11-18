@@ -64,9 +64,26 @@ export class StripeConnectService {
       return { accountId: driver.stripeAccountId };
     }
 
-    const account = await this.stripe.accounts.create({
-      type: "express",
-      email,
+    const country = this.config.get<string>("STRIPE_CONNECT_COUNTRY") || "US";
+    const account = await this.stripe.v2.core.accounts.create({
+      contact_email: email,
+      dashboard: "express",
+      identity: { country, entity_type: "individual" },
+      configuration: {
+        recipient: {
+          capabilities: {
+            stripe_balance: {
+              stripe_transfers: { requested: true },
+            },
+          },
+        },
+      },
+      defaults: {
+        responsibilities: {
+          fees_collector: "application",
+          losses_collector: "application",
+        },
+      },
       metadata: { driverId },
     });
 

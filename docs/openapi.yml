@@ -1738,10 +1738,11 @@ paths:
         - Payments
       summary: Create a Stripe Connect onboarding link (P9)
       description: |
-        Creates or reuses a Stripe Express account for the authenticated driver
-        and returns a short-lived Stripe-hosted onboarding URL. Bank details are
-        collected only by Stripe. Requires configured absolute return and refresh
-        URLs.
+        Creates or reuses a Stripe Accounts v2 connected account with an Express
+        dashboard and recipient configuration for destination charges. The
+        account country comes from `STRIPE_CONNECT_COUNTRY` (default `US`). Returns
+        a short-lived Stripe-hosted onboarding URL. Bank details are collected
+        only by Stripe. Requires configured absolute return and refresh URLs.
       operationId: createPayoutAccount
       x-endpoint-id: P9
       x-implementation-status: implemented
@@ -3937,7 +3938,7 @@ components:
         accountId:
           type: string
           nullable: true
-          description: Stripe Express account ID, or null before onboarding starts.
+          description: Stripe Accounts v2 connected-account ID, or null before onboarding starts.
           example: acct_1AbC
         onboarded:
           type: boolean
