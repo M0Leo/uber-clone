@@ -1,0 +1,21 @@
+import type { Payment, Ride } from "../drivers/drivers.types";
+
+export interface CreatePaymentResponse {
+  paymentId: string;
+  rideId: string;
+  attempt: number;
+  amount: string;
+  currency: string;
+  status: Payment["status"];
+  clientSecret: string;
+  publishableKey: string;
+}
+
+export interface PaymentStatusResponse {
+  payment: Payment;
+}
+
+export interface PendingPaymentResponse {
+  payment: Payment | null;
+  ride: Ride | null;
+}

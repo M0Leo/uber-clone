@@ -1,0 +1,277 @@
+import { ConfigService } from "@nestjs/config";
+import { Prisma } from "../../src/generated/prisma/client";
+import { PaymentsService } from "../../src/payments/payments.service";
+
+jest.mock("@nestjs/config", () => ({
+  ConfigService: class ConfigService {},
+}));
+
+jest.mock("../../src/prisma/prisma.service", () => ({
+  PrismaService: class PrismaService {},
+}));
+
+jest.mock("../../src/drivers/driver.mapper", () => ({
+  mapPayment: jest.fn((payment: unknown) => payment),
+  mapRide: jest.fn((ride: unknown) => ride),
+}));
+
+const money = (value: string) => new Prisma.Decimal(value);
+
+function paymentRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "payment-1",
+    rideId: "ride-1",
+    riderId: "rider-1",
+    driverId: "driver-1",
+    attempt: 1,
+    amount: money("120.00"),
+    currency: "EGP",
+    commission: money("24.00"),
+    driverEarnings: money("96.00"),
+    method: "STRIPE",
+    status: "PENDING",
+    stripePaymentIntentId: null,
+    failureReason: null,
+    processedAt: null,
+    createdAt: new Date("2026-11-18T10:00:00.000Z"),
+    updatedAt: new Date("2026-11-18T10:00:00.000Z"),
+    ...overrides,
+  };
+}
+
+function rideRow(payments: ReturnType<typeof paymentRow>[] = [paymentRow()]) {
+  return {
+    id: "ride-1",
+    riderId: "rider-1",
+    driverId: "driver-1",
+    status: "COMPLETED",
+    paymentMethod: "STRIPE",
+    currency: "EGP",
+    estimatedFare: money("120.00"),
+    finalFare: money("120.00"),
+    payments,
+  };
+}
+
+function createService(ride: ReturnType<typeof rideRow> | null = rideRow()) {
+  const tx = {
+    ride: { findFirst: jest.fn().mockResolvedValue(ride) },
+    payment: {
+      create: jest.fn(),
+      update: jest.fn().mockImplementation(async ({ data }) => ({
+        ...paymentRow(),
+        ...data,
+      })),
+    },
+  };
+  const prisma = {
+    $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) =>
+      callback(tx)
+    ),
+    payment: { findFirst: jest.fn() },
+  };
+  const stripe = {
+    paymentIntents: {
+      create: jest
+        .fn()
+        .mockResolvedValue({ id: "pi_1", client_secret: "secret_1" }),
+      retrieve: jest
+        .fn()
+        .mockResolvedValue({ id: "pi_existing", client_secret: "secret_existing" }),
+    },
+  };
+  const config = {
+    get: jest.fn((key: string) =>
+      key === "STRIPE_PUBLISHABLE_KEY" ? "pk_test_123" : undefined
+    ),
+  };
+
+  const service = new PaymentsService(
+    prisma as never,
+    stripe as never,
+    config as unknown as ConfigService
+  );
+
+  return { service, tx, prisma, stripe, config };
+}
+
+async function expectDomainError(
+  promise: Promise<unknown>,
+  statusCode: number,
+  code: string
+): Promise<void> {
+  await expect(promise).rejects.toMatchObject({
+    response: expect.objectContaining({ statusCode, code }),
+  });
+}
+
+describe("PaymentsService.createIntent", () => {
+  it("creates a PaymentIntent for a pending attempt without one", async () => {
+    const { service, tx, stripe } = createService();
+
+    const result = await service.createIntent("rider-1", "ride-1");
+
+    expect(stripe.paymentIntents.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        amount: 12000,
+        currency: "egp",
+        metadata: { paymentId: "payment-1", rideId: "ride-1", attempt: "1" },
+      }),
+      { idempotencyKey: "ride-1:1" }
+    );
+    expect(tx.payment.update).toHaveBeenCalledWith({
+      where: { id: "payment-1" },
+      data: { stripePaymentIntentId: "pi_1" },
+    });
+    expect(tx.payment.create).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      paymentId: "payment-1",
+      rideId: "ride-1",
+      attempt: 1,
+      amount: "120.00",
+      currency: "EGP",
+      status: "PENDING",
+      clientSecret: "secret_1",
+      publishableKey: "pk_test_123",
+    });
+  });
+
+  it("reuses an existing PaymentIntent instead of creating another", async () => {
+    const { service, stripe, tx } = createService(
+      rideRow([paymentRow({ stripePaymentIntentId: "pi_existing" })])
+    );
+
+    const result = await service.createIntent("rider-1", "ride-1");
+
+    expect(stripe.paymentIntents.retrieve).toHaveBeenCalledWith("pi_existing");
+    expect(stripe.paymentIntents.create).not.toHaveBeenCalled();
+    expect(tx.payment.create).not.toHaveBeenCalled();
+    expect(result.clientSecret).toBe("secret_existing");
+  });
+
+  it("creates a new attempt after a failed attempt without mutating it", async () => {
+    const failed = paymentRow({
+      id: "payment-1",
+      status: "FAILED",
+      failureReason: "card_declined",
+      stripePaymentIntentId: "pi_failed",
+    });
+    const { service, tx, stripe } = createService(rideRow([failed]));
+    tx.payment.create.mockResolvedValue(
+      paymentRow({
+        id: "payment-2",
+        attempt: 2,
+        status: "PENDING",
+        stripePaymentIntentId: null,
+      })
+    );
+
+    const result = await service.createIntent("rider-1", "ride-1");
+
+    expect(tx.payment.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          attempt: 2,
+          status: "PENDING",
+          stripePaymentIntentId: null,
+        }),
+      })
+    );
+    expect(stripe.paymentIntents.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: { paymentId: "payment-2", rideId: "ride-1", attempt: "2" },
+      }),
+      { idempotencyKey: "ride-1:2" }
+    );
+    expect(tx.payment.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "payment-1" } })
+    );
+    expect(result.attempt).toBe(2);
+  });
+
+  it.each([
+    ["CASH", rideRow([paymentRow({ method: "CASH" })])],
+    ["non-owned", null],
+    ["non-completed", rideRow([paymentRow()]) && { ...rideRow(), status: "IN_PROGRESS" }],
+    [
+      "already paid",
+      rideRow([paymentRow({ status: "SUCCEEDED" })]),
+    ],
+  ])("rejects a %s ride", async (label, ride) => {
+    const { service, tx } = createService(
+      ride as ReturnType<typeof rideRow> | null
+    );
+
+    if (label === "CASH" || label === "non-completed") {
+      tx.ride.findFirst.mockResolvedValue(null);
+    }
+
+    await expectDomainError(
+      service.createIntent("rider-1", "ride-1"),
+      409,
+      "PAYMENT_NOT_ALLOWED"
+    );
+    expect(tx.ride.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: "ride-1",
+          riderId: "rider-1",
+          status: "COMPLETED",
+          paymentMethod: "STRIPE",
+        }),
+      })
+    );
+  });
+});
+
+describe("PaymentsService reads", () => {
+  it("returns a payment owned by the rider", async () => {
+    const { service, prisma } = createService();
+    prisma.payment.findFirst.mockResolvedValue(paymentRow());
+
+    const result = await service.getPayment("rider-1", "payment-1");
+
+    expect(prisma.payment.findFirst).toHaveBeenCalledWith({
+      where: { id: "payment-1", riderId: "rider-1" },
+    });
+    expect(result).toMatchObject({ id: "payment-1", attempt: 1 });
+  });
+
+  it("rejects a payment owned by another rider", async () => {
+    const { service, prisma } = createService();
+    prisma.payment.findFirst.mockResolvedValue(null);
+
+    await expectDomainError(
+      service.getPayment("rider-2", "payment-1"),
+      404,
+      "PAYMENT_NOT_FOUND"
+    );
+  });
+
+  it("returns the latest actionable payment with its ride", async () => {
+    const { service, prisma } = createService();
+    const ride = { ...rideRow(), payments: undefined };
+    prisma.payment.findFirst.mockResolvedValue({ ...paymentRow(), ride });
+
+    const result = await service.getPendingPayment("rider-1");
+
+    expect(prisma.payment.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ riderId: "rider-1" }),
+        orderBy: expect.arrayContaining([{ attempt: "desc" }]),
+      })
+    );
+    expect(result.payment).toMatchObject({ id: "payment-1" });
+    expect(result.ride).toMatchObject({ id: "ride-1" });
+  });
+
+  it("returns null when the rider has no actionable payment", async () => {
+    const { service, prisma } = createService();
+    prisma.payment.findFirst.mockResolvedValue(null);
+
+    await expect(service.getPendingPayment("rider-1")).resolves.toEqual({
+      payment: null,
+      ride: null,
+    });
+  });
+});
