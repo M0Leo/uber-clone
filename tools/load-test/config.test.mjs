@@ -47,3 +47,39 @@ test("loadConfig clamps invalid values to safe defaults", () => {
   assert.equal(config.locationIntervalMs, 1000);
   assert.equal(config.durationSeconds, 600);
 });
+
+test("loadConfig parses AREA as a center and radius", () => {
+  const config = loadConfig({ AREA: "30.0444,31.2357,2.5" });
+
+  assert.deepEqual(config.area, {
+    latitude: 30.0444,
+    longitude: 31.2357,
+    radiusKm: 2.5,
+  });
+  assert.deepEqual(config.pickup, {
+    latitude: 30.0444,
+    longitude: 31.2357,
+    address: "Synthetic pickup",
+  });
+});
+
+test("AREA keeps the derived dropoff inside the radius", () => {
+  const config = loadConfig({ AREA: "30.0444,31.2357,2.5" });
+  const latKm = (config.dropoff.latitude - config.area.latitude) * 111;
+  const lngKm =
+    (config.dropoff.longitude - config.area.longitude) *
+    111 *
+    Math.cos((config.area.latitude * Math.PI) / 180);
+
+  assert.ok(Math.hypot(latKm, lngKm) <= 2.5);
+});
+
+test("loadConfig falls back to the default area when AREA is invalid", () => {
+  const config = loadConfig({ AREA: "not-an-area" });
+
+  assert.deepEqual(config.area, {
+    latitude: 30.0444,
+    longitude: 31.2357,
+    radiusKm: 3,
+  });
+});

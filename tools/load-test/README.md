@@ -49,6 +49,13 @@ LOCATION_INTERVAL_MS=500 RIDE_INTERVAL_MS=3000 \
 node tools/load-test/run.mjs
 ```
 
+Choose a location area (center + radius in km). Drivers, pickup, and dropoff
+stay inside it:
+
+```bash
+AREA="30.0444,31.2357,3" node tools/load-test/run.mjs
+```
+
 Seed only:
 
 ```bash
@@ -74,6 +81,7 @@ Stop early with `Ctrl-C`; a report is still written.
 | `DURATION_SECONDS` | `600` | Load duration |
 | `LOCATION_INTERVAL_MS` | `1000` | Per-driver location update interval |
 | `RIDE_INTERVAL_MS` | `8000` | Per-rider ride request interval |
+| `AREA` | `30.0444,31.2357,3` | `lat,lng,radiusKm` bounding circle |
 | `EMAIL_PREFIX` | `loadtest+` | Synthetic account email prefix |
 | `PASSWORD` | `LoadTest123!` | Synthetic account password |
 | `OFFER_JITTER_MS` | `250` | Max random delay before accepting an offer |

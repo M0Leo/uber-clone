@@ -32,6 +32,7 @@ async function main() {
     durationSeconds: config.durationSeconds,
     locationIntervalMs: config.locationIntervalMs,
     rideIntervalMs: config.rideIntervalMs,
+    area: config.area,
   });
 
   console.log(`Checking API at ${config.apiUrl} …`);
