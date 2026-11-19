@@ -39,5 +39,6 @@ const paymentQueueProvider = {
     paymentQueueProvider,
     stripeProvider,
   ],
+  exports: [PaymentsService],
 })
 export class PaymentsModule {}

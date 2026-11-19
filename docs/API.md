@@ -2330,6 +2330,8 @@ The ride ID is sent in the body; the rider comes from the access token.
 - A `PENDING` or `PROCESSING` payment reuses its existing PaymentIntent. Stripe
   calls use the idempotency key `<rideId>:<attempt>`.
 - Paid/refunded payments are rejected. All state transitions remain backend-only.
+- Ride completion invokes P3 automatically for `STRIPE` rides using the saved
+  card; the post-ride form is only a fallback.
 - When the rider has a saved card from P11, the PaymentIntent is created with
   the Stripe Customer, PaymentMethod, `confirm: true`, and `off_session: true`.
   Without a saved card, or when Stripe rejects the off-session charge with a
@@ -2989,7 +2991,7 @@ implementation. The current document makes the assumption noted in each row.
 | Versioning | Unprefixed paths; `/v1` can be added globally later | Adopt `/v1` before external clients? |
 | Fare calculation | Suggested fare is server-side and formula/config-driven; R2 accepts a whole-EGP rider fare from `1` to `1,000,000` | Base fare, per-km/per-minute rates, minimum fare, surge rules, and whether rider offers should be bounded around the estimate |
 | Commission | Configurable percentage; `driverEarnings = amount − commission` | Exact rate and rounding |
-| Payment capture | Payment created on completion; cash succeeds immediately; Stripe is charged after the ride via P3 and finalized only by the signed P7 webhook | Charge before or after the ride? Pre-authorization? |
+| Payment capture | Payment created on completion; cash succeeds immediately; Stripe is charged automatically on completion via P3 and finalized only by the signed P7 webhook | Charge before or after the ride? Pre-authorization? |
 | Cancellation | Riders can cancel before start; drivers release for re-dispatch; admins force-cancel | Fees, grace periods, driver penalties |
 | Request expiry | `CANCELLED` with `NO_DRIVER_FOUND` after 300 seconds | Use `EXPIRED` status instead? (The DB enum already contains it.) |
 | Driver approval | Only vehicle approval is modeled | Add driver background-check/approval status? |

@@ -105,7 +105,7 @@ beforeEach(() => {
 })
 
 describe("new ride payment method", () => {
-  it("allows selecting Card and keeps the payment guide copy", async () => {
+  it("allows selecting Card and shows the booking card guide", async () => {
     const user = userEvent.setup()
     render(<NewRidePage />)
 
@@ -117,7 +117,7 @@ describe("new ride payment method", () => {
     expect(card).toBeChecked()
     expect(
       screen.getByText(
-        "Choose Card, request your ride, then enter your card in Stripe's secure form on the home page after the ride is completed."
+        "Choose Card, save your card in Stripe's secure form before requesting, then we'll charge it after your ride is completed."
       )
     ).toBeTruthy()
   })
@@ -127,7 +127,7 @@ describe("new ride payment method", () => {
     render(<NewRidePage />)
 
     expect(
-      screen.queryByText(/enter your card in Stripe's secure form/i)
+      screen.queryByText(/save your card in Stripe's secure form/i)
     ).not.toBeVisible()
 
     await user.click(
@@ -136,7 +136,7 @@ describe("new ride payment method", () => {
 
     expect(
       screen.getByText(
-        "Choose Card, request your ride, then enter your card in Stripe's secure form on the home page after the ride is completed."
+        "Choose Card, save your card in Stripe's secure form before requesting, then we'll charge it after your ride is completed."
       )
     ).toBeVisible()
   })

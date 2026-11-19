@@ -511,9 +511,9 @@ export default function NewRidePage() {
                       hidden={!cardGuideOpen}
                       className="mt-2 text-xs leading-relaxed text-muted-foreground"
                     >
-                      Choose Card, request your ride, then enter your card in
-                      Stripe&apos;s secure form on the home page after the ride is
-                      completed.
+                      Choose Card, save your card in Stripe&apos;s secure form
+                      before requesting, then we&apos;ll charge it after your ride
+                      is completed.
                     </p>
                   </div>
                 </div>

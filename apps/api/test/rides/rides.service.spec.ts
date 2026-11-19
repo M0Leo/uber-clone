@@ -120,16 +120,31 @@ function createService() {
     emitOfferClosed: jest.fn(),
     emitRideNoDrivers: jest.fn(),
   };
-  const service = new RidesService(
+  const payments = {
+    createIntent: jest.fn().mockResolvedValue(undefined),
+  };
+  const service = new (RidesService as unknown as new (
+    ...args: unknown[]
+  ) => RidesService)(
     prisma as never,
     config as never,
     routing as never,
     dispatch as never,
     locations as never,
     realtime as never,
+    payments as never,
   );
 
-  return { service, prisma, tx, routing, dispatch, locations, realtime };
+  return {
+    service,
+    prisma,
+    tx,
+    routing,
+    dispatch,
+    locations,
+    realtime,
+    payments,
+  };
 }
 
 describe("RidesService", () => {
@@ -395,6 +410,92 @@ describe("RidesService", () => {
         status: "PENDING",
       }
     );
+  });
+
+  it("charges the saved card when a card ride completes", async () => {
+    const { service, tx, payments } = createService();
+    tx.driver.findUnique.mockResolvedValue({
+      id: "driver-1",
+      status: "IDLE",
+      currentLatitude: money("30"),
+      currentLongitude: money("31"),
+    });
+    tx.ride.findUnique.mockResolvedValue({
+      id: "ride-1",
+      riderId: "rider-1",
+      driverId: "driver-1",
+      status: "IN_PROGRESS",
+      currency: "EGP",
+      paymentMethod: "STRIPE",
+      estimatedFare: money("50"),
+    });
+    tx.payment.create.mockResolvedValue({
+      id: "payment-1",
+      status: "PENDING",
+      method: "STRIPE",
+    });
+    tx.driver.update.mockResolvedValue({
+      id: "driver-1",
+      status: "IDLE",
+      currentLatitude: money("30"),
+      currentLongitude: money("31"),
+    });
+    tx.ride.findUniqueOrThrow.mockResolvedValue({
+      id: "ride-1",
+      riderId: "rider-1",
+      driverId: "driver-1",
+      status: "COMPLETED",
+    });
+
+    await service.completeRide("user-1", "ride-1", {
+      actualDistance: "5.00",
+      actualDuration: 12,
+    });
+
+    expect(payments.createIntent).toHaveBeenCalledWith("rider-1", "ride-1");
+  });
+
+  it("does not charge a saved card when a cash ride completes", async () => {
+    const { service, tx, payments } = createService();
+    tx.driver.findUnique.mockResolvedValue({
+      id: "driver-1",
+      status: "IDLE",
+      currentLatitude: money("30"),
+      currentLongitude: money("31"),
+    });
+    tx.ride.findUnique.mockResolvedValue({
+      id: "ride-1",
+      riderId: "rider-1",
+      driverId: "driver-1",
+      status: "IN_PROGRESS",
+      currency: "EGP",
+      paymentMethod: "CASH",
+      estimatedFare: money("50"),
+    });
+    tx.payment.create.mockResolvedValue({
+      id: "payment-1",
+      status: "SUCCEEDED",
+      method: "CASH",
+    });
+    tx.driver.update.mockResolvedValue({
+      id: "driver-1",
+      status: "IDLE",
+      currentLatitude: money("30"),
+      currentLongitude: money("31"),
+    });
+    tx.ride.findUniqueOrThrow.mockResolvedValue({
+      id: "ride-1",
+      riderId: "rider-1",
+      driverId: "driver-1",
+      status: "COMPLETED",
+    });
+
+    await service.completeRide("user-1", "ride-1", {
+      actualDistance: "5.00",
+      actualDuration: 12,
+    });
+
+    expect(payments.createIntent).not.toHaveBeenCalled();
   });
 
   it("rejects nearby-driver lookup for a ride the rider does not own", async () => {
