@@ -13,7 +13,7 @@ import {
   usePendingPayment,
 } from "@/hooks/use-payments"
 import { paymentKeys, type CreatePaymentResponse } from "@/lib/payment-types"
-import type { RidePayment } from "@/lib/ride-types"
+import type { Ride, RidePayment } from "@/lib/ride-types"
 
 const HIDDEN_STATUSES = new Set([
   "SUCCEEDED",
@@ -88,10 +88,16 @@ function PaymentForm({ amount, currency, onSuccess, onError }: PaymentFormProps)
   )
 }
 
-export function PendingPaymentCard() {
+export function PendingPaymentCard({
+  payment: paymentProp,
+  ride: rideProp,
+}: {
+  payment?: RidePayment
+  ride?: Ride
+} = {}) {
   const pendingQuery = usePendingPayment()
-  const payment = pendingQuery.data?.payment ?? null
-  const ride = pendingQuery.data?.ride ?? null
+  const payment = paymentProp ?? pendingQuery.data?.payment ?? null
+  const ride = rideProp ?? pendingQuery.data?.ride ?? null
   const statusQuery = usePaymentStatus(payment?.id)
   const createIntent = useCreatePaymentIntent()
   const queryClient = useQueryClient()

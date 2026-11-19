@@ -156,6 +156,24 @@ describe("PendingPaymentCard", () => {
     expect(container).toBeEmptyDOMElement()
   })
 
+  it("uses explicit payment and ride props instead of the pending query", () => {
+    const otherPayment = payment({
+      id: "payment-2",
+      rideId: "ride-2",
+      amount: "80.00",
+    })
+    const otherRide = {
+      ...ride(),
+      id: "ride-2",
+      dropoff: { ...ride().dropoff, address: "Other address" },
+    }
+
+    render(<PendingPaymentCard payment={otherPayment} ride={otherRide} />)
+
+    expect(screen.getByText(/Other address/)).toBeVisible()
+    expect(screen.getByText("EGP 80.00")).toBeVisible()
+  })
+
   it("creates an intent and mounts Payment Element when Pay is clicked", async () => {
     const user = userEvent.setup()
     render(<PendingPaymentCard />)

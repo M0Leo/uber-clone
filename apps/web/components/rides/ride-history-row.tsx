@@ -104,6 +104,9 @@ export function RideHistoryRow({
           </>
         ) : null}
         {role === "RIDER" && vehicle ? <span>{vehicle}</span> : null}
+        {role === "RIDER" && ride.rating !== null ? (
+          <span>Rated {ride.rating}/5</span>
+        ) : null}
       </div>
     </article>
   )

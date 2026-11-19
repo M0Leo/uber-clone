@@ -92,6 +92,12 @@ describe("RideHistoryRow", () => {
     expect(screen.getByText("EGP 96.00")).toBeVisible()
   })
 
+  it("shows the rider's rating for a completed trip", () => {
+    render(<RideHistoryRow role="RIDER" ride={ride({ rating: 4 })} />)
+
+    expect(screen.getByText("Rated 4/5")).toBeVisible()
+  })
+
   it("does not show a fare for a cancelled rider trip", () => {
     render(
       <RideHistoryRow

@@ -6,7 +6,7 @@ import { ArrowRight, MapPin, Navigation } from "lucide-react"
 
 import { ActiveRideCard } from "@/components/app/active-ride-card"
 import { DriverLocationStatus } from "@/components/app/driver-location-status"
-import { PendingPaymentCard } from "@/components/app/pending-payment-card"
+import { OutstandingPaymentsCard } from "@/components/app/outstanding-payments-card"
 import { PlaceSearch } from "@/components/app/place-search"
 import { RecentRidesCard } from "@/components/rider/recent-rides-card"
 import { RideMap } from "@/components/app/ride-map"
@@ -168,11 +168,7 @@ export default function HomePage() {
               </div>
             ) : (
               <div className="space-y-3">
-                {pendingPaymentQuery.data?.payment && (
-                  <PendingPaymentCard
-                    key={pendingPaymentQuery.data.payment.id}
-                  />
-                )}
+                <OutstandingPaymentsCard />
 
                 <Card className="overflow-visible rounded-2xl p-6">
                   <div className="mb-5">
