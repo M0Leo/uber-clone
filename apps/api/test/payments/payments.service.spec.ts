@@ -78,7 +78,14 @@ function createService(
     $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) =>
       callback(tx)
     ),
-    payment: { findFirst: jest.fn() },
+    payment: {
+      findFirst: jest.fn(),
+      findUnique: jest.fn(),
+      update: jest.fn().mockImplementation(async ({ data }) => ({
+        ...paymentRow(),
+        ...data,
+      })),
+    },
   };
   const stripe = {
     paymentIntents: {
@@ -363,6 +370,104 @@ describe("PaymentsService.createIntent", () => {
         }),
       })
     );
+  });
+});
+
+describe("PaymentsService.chargeSavedCard", () => {
+  const readyConnect = {
+    accountId: "acct_driver",
+    onboarded: true,
+    chargesEnabled: true,
+    payoutsEnabled: true,
+    detailsSubmitted: true,
+  };
+
+  it("confirms an off-session charge with the saved card", async () => {
+    const { service, prisma, stripe, cards, connect } = createService(
+      rideRow(),
+      readyConnect
+    );
+    cards.getChargeCard.mockResolvedValue({
+      customerId: "cus_existing",
+      paymentMethodId: "pm_1",
+    });
+    prisma.payment.findUnique.mockResolvedValue({
+      ...paymentRow(),
+      ride: rideRow(),
+    });
+
+    await service.chargeSavedCard("payment-1", 0);
+
+    expect(stripe.paymentIntents.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        customer: "cus_existing",
+        payment_method: "pm_1",
+        confirm: true,
+        off_session: true,
+        transfer_data: { destination: "acct_driver" },
+        application_fee_amount: 2400,
+        metadata: {
+          paymentId: "payment-1",
+          rideId: "ride-1",
+          attempt: "1",
+          retry: "0",
+        },
+      }),
+      { idempotencyKey: "ride-1:1:charge:0" }
+    );
+    expect(prisma.payment.update).toHaveBeenCalledWith({
+      where: { id: "payment-1" },
+      data: { stripePaymentIntentId: "pi_1" },
+    });
+    expect(connect.getStatus).toHaveBeenCalledWith("driver-1");
+  });
+
+  it("uses the retry attempt in the idempotency key", async () => {
+    const { service, prisma, stripe, cards } = createService(
+      rideRow(),
+      readyConnect
+    );
+    cards.getChargeCard.mockResolvedValue({
+      customerId: "cus_existing",
+      paymentMethodId: "pm_1",
+    });
+    prisma.payment.findUnique.mockResolvedValue({
+      ...paymentRow(),
+      ride: rideRow(),
+    });
+
+    await service.chargeSavedCard("payment-1", 2);
+
+    expect(stripe.paymentIntents.create).toHaveBeenCalledWith(
+      expect.any(Object),
+      { idempotencyKey: "ride-1:1:charge:2" }
+    );
+  });
+
+  it("does not charge a payment that is already paid", async () => {
+    const { service, prisma, stripe } = createService();
+    prisma.payment.findUnique.mockResolvedValue({
+      ...paymentRow({ status: "SUCCEEDED" }),
+      ride: rideRow(),
+    });
+
+    await service.chargeSavedCard("payment-1", 0);
+
+    expect(stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
+  it("throws when there is no saved card so the job retries", async () => {
+    const { service, prisma, stripe, cards } = createService();
+    cards.getChargeCard.mockResolvedValue(null);
+    prisma.payment.findUnique.mockResolvedValue({
+      ...paymentRow(),
+      ride: rideRow(),
+    });
+
+    await expect(service.chargeSavedCard("payment-1", 0)).rejects.toThrow(
+      "No saved card"
+    );
+    expect(stripe.paymentIntents.create).not.toHaveBeenCalled();
   });
 });
 

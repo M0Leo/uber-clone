@@ -80,6 +80,7 @@ function createService() {
     payment: {
       create: jest.fn(),
     },
+    outboxEvent: { create: jest.fn().mockResolvedValue({}) },
     ratings: {
       create: jest.fn(),
       aggregate: jest.fn(),
@@ -412,7 +413,7 @@ describe("RidesService", () => {
     );
   });
 
-  it("charges the saved card when a card ride completes", async () => {
+  it("queues a saved-card charge when a card ride completes", async () => {
     const { service, tx, payments } = createService();
     tx.driver.findUnique.mockResolvedValue({
       id: "driver-1",
@@ -452,11 +453,18 @@ describe("RidesService", () => {
       actualDuration: 12,
     });
 
-    expect(payments.createIntent).toHaveBeenCalledWith("rider-1", "ride-1");
+    expect(tx.outboxEvent.create).toHaveBeenCalledWith({
+      data: {
+        eventKey: "payment:payment-1:charge",
+        type: "payment.charge",
+        payload: { paymentId: "payment-1", rideId: "ride-1" },
+      },
+    });
+    expect(payments.createIntent).not.toHaveBeenCalled();
   });
 
-  it("does not charge a saved card when a cash ride completes", async () => {
-    const { service, tx, payments } = createService();
+  it("does not queue a card charge when a cash ride completes", async () => {
+    const { service, tx } = createService();
     tx.driver.findUnique.mockResolvedValue({
       id: "driver-1",
       status: "IDLE",
@@ -495,7 +503,7 @@ describe("RidesService", () => {
       actualDuration: 12,
     });
 
-    expect(payments.createIntent).not.toHaveBeenCalled();
+    expect(tx.outboxEvent.create).not.toHaveBeenCalled();
   });
 
   it("rejects nearby-driver lookup for a ride the rider does not own", async () => {

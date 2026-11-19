@@ -9,6 +9,7 @@ import { Worker, type Job } from "bullmq";
 
 import type { Payment as PaymentRow } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
+import { PaymentsService } from "./payments.service";
 
 export const POST_PAYMENT_QUEUE = "post-payment";
 
@@ -27,6 +28,7 @@ export function createBullConnectionOptions(config: ConfigService) {
 }
 
 const HANDLED_JOBS = new Set([
+  "payment.charge",
   "payment.earnings",
   "payment.receipt",
   "payment.notify.rider",
@@ -41,7 +43,8 @@ export class PaymentJobsProcessor implements OnModuleInit, OnModuleDestroy {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly config: ConfigService
+    private readonly config: ConfigService,
+    private readonly payments: PaymentsService
   ) {}
 
   onModuleInit(): void {
@@ -55,6 +58,18 @@ export class PaymentJobsProcessor implements OnModuleInit, OnModuleDestroy {
       this.logger.error(
         `Post-payment job ${job?.id ?? "unknown"} failed: ${error.message}`
       );
+
+      if (job?.name === "payment.charge") {
+        const paymentId = (job.data as { paymentId?: string }).paymentId;
+        if (paymentId) {
+          void this.markChargeFailed(paymentId, error.message).catch((cause) => {
+            this.logger.error(
+              `Could not mark charge ${paymentId} as failed`,
+              cause
+            );
+          });
+        }
+      }
     });
   }
 
@@ -81,6 +96,12 @@ export class PaymentJobsProcessor implements OnModuleInit, OnModuleDestroy {
     }
 
     switch (job.name) {
+      case "payment.charge":
+        await this.payments.chargeSavedCard(
+          payment.id,
+          job.attemptsMade ?? 0
+        );
+        return;
       case "payment.earnings":
         await this.earnings(payment);
         return;
@@ -97,6 +118,16 @@ export class PaymentJobsProcessor implements OnModuleInit, OnModuleDestroy {
         await this.failedNotification(payment);
         return;
     }
+  }
+
+  async markChargeFailed(
+    paymentId: string,
+    failureReason: string
+  ): Promise<void> {
+    await this.prisma.payment.updateMany({
+      where: { id: paymentId, status: { in: ["PENDING", "PROCESSING"] } },
+      data: { status: "FAILED", failureReason },
+    });
   }
 
   private earnings(payment: PaymentRow): Promise<unknown> {

@@ -7,14 +7,13 @@ import { ArrowRight, CreditCard, Route, ShieldCheck } from "lucide-react"
 
 import { CardSetupForm } from "@/components/app/card-setup-form"
 import { LogoutButton } from "@/components/app/logout-button"
-import { usePendingPayment, useSavedCard } from "@/hooks/use-payments"
+import { useSavedCard } from "@/hooks/use-payments"
 import { useAuthStore } from "@/stores/auth-store"
 import { formatMemberSince, initials } from "@/lib/format"
 
 export default function ProfilePage() {
   const router = useRouter()
   const user = useAuthStore((state) => state.user)
-  const pendingPayment = usePendingPayment().data?.payment
   const savedCard = useSavedCard()
   const [editingCard, setEditingCard] = useState(false)
 
@@ -192,35 +191,6 @@ export default function ProfilePage() {
             </p>
           )}
         </section>
-
-        {pendingPayment && (
-          <section className="mt-5 rounded-3xl border border-border bg-card p-7 sm:p-9">
-            <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <p className="flex items-center gap-2 text-[10px] font-medium tracking-[0.2em] text-muted-foreground uppercase">
-                  <CreditCard aria-hidden="true" className="size-3.5 text-signal" />
-                  Outstanding payment
-                </p>
-                <h2 className="mt-2 text-lg font-medium tracking-[-0.02em]">
-                  Finish paying for your last ride
-                </h2>
-                <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">
-                  Card details are entered in Stripe&apos;s secure form.
-                </p>
-              </div>
-              <Link
-                href="/"
-                className="group inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border border-border bg-background px-4 text-sm font-medium transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
-              >
-                Complete outstanding payment
-                <ArrowRight
-                  aria-hidden="true"
-                  className="size-4 transition-transform group-hover:translate-x-0.5"
-                />
-              </Link>
-            </div>
-          </section>
-        )}
 
         <section className="mt-5 rounded-3xl border border-border bg-card p-7 sm:p-9">
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">

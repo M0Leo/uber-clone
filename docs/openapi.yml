@@ -1620,9 +1620,9 @@ paths:
         Creates or reuses the Stripe PaymentIntent for a completed, unpaid ride
         whose payment method is `STRIPE`. A failed or cancelled latest attempt
         creates a new `Payment` row with `attempt + 1`; earlier attempts are
-        preserved. Stripe calls use the idempotency key `<rideId>:<attempt>`,
-        with a `:fallback` suffix when an off-session saved-card charge must
-        fall back to the post-ride Payment Element.
+        preserved. Stripe calls use the idempotency key `<rideId>:<attempt>`.
+        This endpoint remains for compatibility; rider-facing flows rely on the
+        automatic `payment.charge` job and never show a post-ride payment form.
       operationId: createPaymentIntent
       x-endpoint-id: P3
       x-implementation-status: implemented
@@ -1635,7 +1635,7 @@ paths:
               $ref: '#/components/schemas/CreatePaymentRequest'
       responses:
         '201':
-          description: PaymentIntent details for Stripe.js / Payment Element.
+          description: PaymentIntent details (compatibility endpoint; not used by rider UI).
           content:
             application/json:
               schema:

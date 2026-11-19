@@ -2264,11 +2264,12 @@ visible to the caller.
 
 ### Payments
 
-Stripe payments are post-ride and backend-owned. R8 creates attempt 1 as
-`PENDING`; P3 creates or reuses the PaymentIntent and returns the client secret;
-Stripe.js confirms the PaymentIntent in the browser. A successful browser
-confirmation never marks a payment `SUCCEEDED` locally — only the signed P7
-webhook may apply terminal payment transitions.
+Stripe payments are automatic and backend-owned. R8 creates attempt 1 as
+`PENDING` and enqueues a `payment.charge` outbox job. The job confirms a
+PaymentIntent off-session with the rider's saved Stripe card; no post-ride
+payment form is shown. A successful confirmation never marks a payment
+`SUCCEEDED` locally — only the signed P7 webhook may apply terminal payment
+transitions.
 
 Every verified webhook records its Stripe event ID in `StripeEvent` and is
 processed idempotently. State changes and outbox rows are written in one
@@ -2279,7 +2280,7 @@ The dispatcher polls `OutboxEvent` and enqueues retryable jobs with BullMQ.
 
 **Role:** Rider owner · **Status:** Implemented
 
-Poll the authoritative payment state after a client-side confirmation.
+Poll the authoritative payment state.
 
 **Response — `200 OK`**
 
@@ -2331,13 +2332,13 @@ The ride ID is sent in the body; the rider comes from the access token.
 - A `PENDING` or `PROCESSING` payment reuses its existing PaymentIntent. Stripe
   calls use the idempotency key `<rideId>:<attempt>`.
 - Paid/refunded payments are rejected. All state transitions remain backend-only.
-- Ride completion invokes P3 automatically for `STRIPE` rides using the saved
-  card; the post-ride form is only a fallback.
+- Ride completion no longer invokes P3. It enqueues a `payment.charge` job that
+  charges the saved card off-session; P3 remains only for compatibility and is
+  not used by rider-facing flows.
 - When the rider has a saved card from P11, the PaymentIntent is created with
   the Stripe Customer, PaymentMethod, `confirm: true`, and `off_session: true`.
-  Without a saved card, or when Stripe rejects the off-session charge with a
-  card error such as `authentication_required`, the existing post-ride Payment
-  Element fallback remains.
+  Without a saved card, or when Stripe rejects the off-session charge, the job
+  retries with backoff instead of asking the rider to pay.
 - When the assigned driver has an onboarded Connect account, the PaymentIntent
   uses a destination charge to that account and sets `application_fee_amount`
   from `commission` in minor units. Without an onboarded account, the intent is
@@ -3093,7 +3094,7 @@ remaining rows are future settings):
 | --- | --- | --- | --- |
 | `STRIPE_SECRET_KEY` | For Stripe rides | — | Stripe server key for PaymentIntents, Connect accounts, and destination charges |
 | `STRIPE_WEBHOOK_SECRET` | For Stripe rides | — | Verifies `Stripe-Signature` on P7 |
-| `STRIPE_PUBLISHABLE_KEY` | For Stripe rides | — | Returned by P3 so the web app can mount Stripe.js / Payment Element |
+| `STRIPE_PUBLISHABLE_KEY` | For Stripe rides | — | Returned by P11/P3 for Stripe.js card setup; post-ride charges are off-session |
 | `STRIPE_CONNECT_COUNTRY` | For driver payouts | `US` | Two-letter country for Accounts v2 connected accounts; use your Stripe platform country |
 | `STRIPE_CONNECT_REFRESH_URL` | For driver payouts | — | Absolute URL Stripe uses when an onboarding link expires |
 | `STRIPE_CONNECT_RETURN_URL` | For driver payouts | — | Absolute URL Stripe redirects to after onboarding |

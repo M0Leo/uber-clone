@@ -43,6 +43,15 @@ describe("RideRatingPrompt", () => {
     expect(screen.queryByRole("textbox")).toBeNull()
   })
 
+  it("opens while the automatic charge is still pending", () => {
+    mocks.activeRide.mockReturnValue({
+      ride: completedRide({ payment: { status: "PENDING" } }),
+    })
+    render(<RideRatingPrompt />)
+
+    expect(screen.getByRole("dialog")).toBeTruthy()
+  })
+
   it("does not open for a ride that is already rated", () => {
     mocks.activeRide.mockReturnValue({ ride: completedRide({ rating: 4 }) })
     render(<RideRatingPrompt />)

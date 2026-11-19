@@ -13,7 +13,6 @@ import {
 } from "../drivers/driver.select";
 import type { Paginated, Rating, Ride } from "../drivers/drivers.types";
 import { Prisma } from "../generated/prisma/client";
-import { PaymentsService } from "../payments/payments.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { RealtimeGateway } from "../realtime/realtime.gateway";
 import type {
@@ -172,7 +171,6 @@ export class RidesService {
     private readonly dispatch: DispatchService,
     private readonly locations: DriverLocationService,
     private readonly realtime: RealtimeGateway,
-    private readonly payments: PaymentsService,
   ) {}
 
   async estimate(dto: EstimateRideInput): Promise<FareEstimate> {
@@ -868,6 +866,16 @@ export class RidesService {
         },
       });
 
+      if (existing.paymentMethod === "STRIPE") {
+        await tx.outboxEvent.create({
+          data: {
+            eventKey: `payment:${payment.id}:charge`,
+            type: "payment.charge",
+            payload: { paymentId: payment.id, rideId },
+          },
+        });
+      }
+
       await tx.driver.update({
         where: { id: driver.id },
         data: {
@@ -920,17 +928,6 @@ export class RidesService {
         status: result.payment.status,
       },
     );
-
-    if (result.payment.method === "STRIPE") {
-      try {
-        await this.payments.createIntent(result.ride.riderId, rideId);
-      } catch (error) {
-        this.logger.error(
-          `Card charge failed after completing ride ${rideId}`,
-          error,
-        );
-      }
-    }
 
     return { ride: mapRide(result.ride), payment: mapPayment(result.payment) };
   }

@@ -38,13 +38,20 @@ function paymentRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function job(name: string, data: Record<string, unknown> = {}) {
-  return { id: "job-1", name, data } as never;
+function job(
+  name: string,
+  data: Record<string, unknown> = {},
+  attemptsMade = 0
+) {
+  return { id: "job-1", name, data, attemptsMade } as never;
 }
 
 function createService(payment = paymentRow()) {
   const prisma = {
-    payment: { findUnique: jest.fn().mockResolvedValue(payment) },
+    payment: {
+      findUnique: jest.fn().mockResolvedValue(payment),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     driver: {
       findUnique: jest.fn().mockResolvedValue({ userId: "driver-user-1" }),
     },
@@ -53,12 +60,16 @@ function createService(payment = paymentRow()) {
     notification: { upsert: jest.fn().mockResolvedValue({}) },
   };
   const config = { get: jest.fn().mockReturnValue(undefined) };
+  const payments = {
+    chargeSavedCard: jest.fn().mockResolvedValue(undefined),
+  };
   const processor = new PaymentJobsProcessor(
     prisma as never,
-    config as unknown as ConfigService
+    config as unknown as ConfigService,
+    payments as never
   );
 
-  return { processor, prisma };
+  return { processor, prisma, payments };
 }
 
 describe("PaymentJobsProcessor", () => {
@@ -169,6 +180,35 @@ describe("PaymentJobsProcessor", () => {
         }),
       })
     );
+  });
+
+  it("charges a saved card through the payments service", async () => {
+    const { processor, payments } = createService(
+      paymentRow({ status: "PENDING" })
+    );
+
+    await processor.handle(
+      job(
+        "payment.charge",
+        { paymentId: "payment-1", rideId: "ride-1" },
+        2
+      )
+    );
+
+    expect(payments.chargeSavedCard).toHaveBeenCalledWith("payment-1", 2);
+  });
+
+  it("marks a charge as failed after all retries are exhausted", async () => {
+    const { processor, prisma } = createService(
+      paymentRow({ status: "PENDING" })
+    );
+
+    await processor.markChargeFailed("payment-1", "card_declined");
+
+    expect(prisma.payment.updateMany).toHaveBeenCalledWith({
+      where: { id: "payment-1", status: { in: ["PENDING", "PROCESSING"] } },
+      data: { status: "FAILED", failureReason: "card_declined" },
+    });
   });
 
   it("ignores unknown job names", async () => {

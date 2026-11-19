@@ -6,14 +6,12 @@ import { ArrowRight, MapPin, Navigation } from "lucide-react"
 
 import { ActiveRideCard } from "@/components/app/active-ride-card"
 import { DriverLocationStatus } from "@/components/app/driver-location-status"
-import { OutstandingPaymentsCard } from "@/components/app/outstanding-payments-card"
 import { PlaceSearch } from "@/components/app/place-search"
 import { RecentRidesCard } from "@/components/rider/recent-rides-card"
 import { RideMap } from "@/components/app/ride-map"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { useMapPlacePicker } from "@/hooks/use-map-place-picker"
-import { usePendingPayment } from "@/hooks/use-payments"
 import { useRideRealtimeSync } from "@/hooks/use-realtime"
 import {
   useActiveRide,
@@ -33,7 +31,6 @@ export default function HomePage() {
   const [dropoff, setDropoff] = useState<Place | null>(null)
   const activeRideQuery = useActiveRide()
   const activeRide = activeRideQuery.data?.ride ?? null
-  const pendingPaymentQuery = usePendingPayment()
   const driverLocationQuery = useRiderDriverLocation(activeRide)
   const nearbyDriversQuery = useNearbyDrivers(activeRide)
   const showDriverLocation =
@@ -168,8 +165,6 @@ export default function HomePage() {
               </div>
             ) : (
               <div className="space-y-3">
-                <OutstandingPaymentsCard />
-
                 <Card className="overflow-visible rounded-2xl p-6">
                   <div className="mb-5">
                     <h2 className="text-lg font-semibold tracking-[-0.02em]">

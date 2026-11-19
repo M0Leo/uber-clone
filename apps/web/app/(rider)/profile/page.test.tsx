@@ -57,15 +57,13 @@ beforeEach(() => {
 })
 
 describe("rider profile payment guidance", () => {
-  it("links to the outstanding payment and explains secure card entry", () => {
+  it("does not ask the rider to pay for a completed ride", () => {
     render(<ProfilePage />)
 
+    expect(screen.queryByText(/Finish paying for your last ride/)).toBeNull()
     expect(
-      screen.getByRole("link", { name: /Complete outstanding payment/ })
-    ).toHaveAttribute("href", "/")
-    expect(
-      screen.getByText("Card details are entered in Stripe's secure form.")
-    ).toBeVisible()
+      screen.queryByRole("link", { name: /Complete outstanding payment/ })
+    ).toBeNull()
   })
 })
 

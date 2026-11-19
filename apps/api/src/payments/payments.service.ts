@@ -185,6 +185,64 @@ export class PaymentsService {
     });
   }
 
+  async chargeSavedCard(
+    paymentId: string,
+    retryAttempt: number
+  ): Promise<void> {
+    const payment = await this.prisma.payment.findUnique({
+      where: { id: paymentId },
+      include: { ride: true },
+    });
+
+    if (!payment) {
+      throw new Error(`Payment ${paymentId} not found`);
+    }
+
+    if (payment.method !== "STRIPE" || PAID_STATUSES.includes(payment.status)) {
+      return;
+    }
+
+    const savedCard = await this.stripeCards.getChargeCard(payment.riderId);
+    if (!savedCard) {
+      throw new Error("No saved card is available for automatic payment");
+    }
+
+    const connectStatus = await this.stripeConnect.getStatus(payment.driverId);
+    const destination =
+      connectStatus.onboarded && connectStatus.accountId
+        ? {
+            transfer_data: { destination: connectStatus.accountId },
+            application_fee_amount: this.toMinorUnits(payment.commission),
+          }
+        : {};
+
+    const intent = await this.stripe.paymentIntents.create(
+      {
+        amount: this.toMinorUnits(payment.amount),
+        currency: payment.currency.toLowerCase(),
+        customer: savedCard.customerId,
+        payment_method: savedCard.paymentMethodId,
+        confirm: true,
+        off_session: true,
+        metadata: {
+          paymentId: payment.id,
+          rideId: payment.rideId,
+          attempt: String(payment.attempt),
+          retry: String(retryAttempt),
+        },
+        ...destination,
+      },
+      {
+        idempotencyKey: `${payment.rideId}:${payment.attempt}:charge:${retryAttempt}`,
+      }
+    );
+
+    await this.prisma.payment.update({
+      where: { id: payment.id },
+      data: { stripePaymentIntentId: intent.id },
+    });
+  }
+
   async getPayment(userId: string, paymentId: string): Promise<Payment> {
     const payment = await this.prisma.payment.findFirst({
       where: { id: paymentId, riderId: userId },
