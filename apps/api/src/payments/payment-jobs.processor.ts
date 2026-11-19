@@ -128,6 +128,21 @@ export class PaymentJobsProcessor implements OnModuleInit, OnModuleDestroy {
       where: { id: paymentId, status: { in: ["PENDING", "PROCESSING"] } },
       data: { status: "FAILED", failureReason },
     });
+
+    const eventKey = `payment:${paymentId}:notify-rider-failed`;
+    const payload = { paymentId };
+    await this.prisma.outboxEvent.upsert({
+      where: { eventKey },
+      create: {
+        eventKey,
+        type: "payment.notify.rider-failed",
+        payload,
+      },
+      update: {
+        type: "payment.notify.rider-failed",
+        payload,
+      },
+    });
   }
 
   private earnings(payment: PaymentRow): Promise<unknown> {

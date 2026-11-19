@@ -19,8 +19,6 @@ import { Roles } from "../auth/decorators/roles.decorator";
 import type { AuthUser } from "../auth/types/auth-user.type";
 import { ZodValidationPipe } from "../common/pipes/zod-validation.pipe";
 import {
-  createPaymentSchema,
-  type CreatePaymentInput,
   verifySetupIntentSchema,
   type VerifySetupIntentInput,
 } from "./dto/payment.schemas";
@@ -31,7 +29,6 @@ import {
 } from "./stripe-connect.service";
 import { StripeWebhookService } from "./stripe-webhook.service";
 import type {
-  CreatePaymentResponse,
   PendingPaymentResponse,
   PaymentStatusResponse,
   SavedCardResponse,
@@ -59,15 +56,6 @@ export class PaymentsController {
       req.rawBody ?? Buffer.alloc(0),
       signature
     );
-  }
-
-  @Post()
-  @Roles("RIDER")
-  createIntent(
-    @CurrentUser() user: AuthUser,
-    @Body(new ZodValidationPipe(createPaymentSchema)) dto: CreatePaymentInput
-  ): Promise<CreatePaymentResponse> {
-    return this.paymentsService.createIntent(user.id, dto.rideId);
   }
 
   @Post("setup-intent")

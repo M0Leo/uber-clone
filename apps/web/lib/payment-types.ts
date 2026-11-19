@@ -1,19 +1,4 @@
-import type { Ride, RidePayment } from "./ride-types"
-
-export interface CreatePaymentResponse {
-  paymentId: string
-  rideId: string
-  attempt: number
-  amount: string
-  currency: string
-  status: RidePayment["status"]
-  clientSecret: string
-  publishableKey: string
-}
-
-export interface PaymentStatusResponse {
-  payment: RidePayment
-}
+import type { RidePayment } from "./ride-types"
 
 export interface SetupIntentResponse {
   clientSecret: string
@@ -22,11 +7,6 @@ export interface SetupIntentResponse {
 
 export interface SavedCardResponse {
   card: { brand: string; last4: string } | null
-}
-
-export interface PendingPaymentResponse {
-  payment: RidePayment | null
-  ride: Ride | null
 }
 
 export interface PayoutAccountResponse {
@@ -48,8 +28,5 @@ export const payoutKeys = {
 
 export const paymentKeys = {
   all: ["payments"] as const,
-  pending: () => [...paymentKeys.all, "pending"] as const,
   card: () => [...paymentKeys.all, "card"] as const,
-  detail: (paymentId: string | null | undefined) =>
-    [...paymentKeys.all, "detail", paymentId] as const,
 }

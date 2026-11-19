@@ -20,7 +20,6 @@ jest.mock("../../src/payments/stripe-webhook.service", () => ({
 
 function createController() {
   const paymentsService = {
-    createIntent: jest.fn(),
     getPendingPayment: jest.fn(),
     getPayment: jest.fn(),
   };

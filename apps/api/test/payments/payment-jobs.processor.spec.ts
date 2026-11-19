@@ -52,6 +52,7 @@ function createService(payment = paymentRow()) {
       findUnique: jest.fn().mockResolvedValue(payment),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
+    outboxEvent: { upsert: jest.fn().mockResolvedValue({}) },
     driver: {
       findUnique: jest.fn().mockResolvedValue({ userId: "driver-user-1" }),
     },
@@ -208,6 +209,27 @@ describe("PaymentJobsProcessor", () => {
     expect(prisma.payment.updateMany).toHaveBeenCalledWith({
       where: { id: "payment-1", status: { in: ["PENDING", "PROCESSING"] } },
       data: { status: "FAILED", failureReason: "card_declined" },
+    });
+  });
+
+  it("queues a rider notification after the charge exhausts retries", async () => {
+    const { processor, prisma } = createService(
+      paymentRow({ status: "PENDING" })
+    );
+
+    await processor.markChargeFailed("payment-1", "card_declined");
+
+    expect(prisma.outboxEvent.upsert).toHaveBeenCalledWith({
+      where: { eventKey: "payment:payment-1:notify-rider-failed" },
+      create: {
+        eventKey: "payment:payment-1:notify-rider-failed",
+        type: "payment.notify.rider-failed",
+        payload: { paymentId: "payment-1" },
+      },
+      update: {
+        type: "payment.notify.rider-failed",
+        payload: { paymentId: "payment-1" },
+      },
     });
   });
 

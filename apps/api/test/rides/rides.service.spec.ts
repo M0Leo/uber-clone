@@ -121,9 +121,6 @@ function createService() {
     emitOfferClosed: jest.fn(),
     emitRideNoDrivers: jest.fn(),
   };
-  const payments = {
-    createIntent: jest.fn().mockResolvedValue(undefined),
-  };
   const service = new (RidesService as unknown as new (
     ...args: unknown[]
   ) => RidesService)(
@@ -133,7 +130,6 @@ function createService() {
     dispatch as never,
     locations as never,
     realtime as never,
-    payments as never,
   );
 
   return {
@@ -144,7 +140,6 @@ function createService() {
     dispatch,
     locations,
     realtime,
-    payments,
   };
 }
 
@@ -414,7 +409,7 @@ describe("RidesService", () => {
   });
 
   it("queues a saved-card charge when a card ride completes", async () => {
-    const { service, tx, payments } = createService();
+    const { service, tx } = createService();
     tx.driver.findUnique.mockResolvedValue({
       id: "driver-1",
       status: "IDLE",
@@ -460,7 +455,6 @@ describe("RidesService", () => {
         payload: { paymentId: "payment-1", rideId: "ride-1" },
       },
     });
-    expect(payments.createIntent).not.toHaveBeenCalled();
   });
 
   it("does not queue a card charge when a cash ride completes", async () => {

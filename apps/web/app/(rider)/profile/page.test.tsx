@@ -5,7 +5,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const mocks = vi.hoisted(() => ({
   routerPush: vi.fn(),
   savedCard: vi.fn(),
-  pendingPayment: vi.fn(),
 }))
 
 vi.mock("next/navigation", () => ({
@@ -37,7 +36,6 @@ vi.mock("@/components/app/card-setup-form", () => ({
 }))
 
 vi.mock("@/hooks/use-payments", () => ({
-  usePendingPayment: () => ({ data: { payment: mocks.pendingPayment() } }),
   useSavedCard: () => ({ data: mocks.savedCard() }),
 }))
 
@@ -46,13 +44,6 @@ import ProfilePage from "@/app/(rider)/profile/page"
 beforeEach(() => {
   vi.clearAllMocks()
   window.history.replaceState({}, "", "/profile")
-  mocks.pendingPayment.mockReturnValue({
-    id: "payment-1",
-    status: "PENDING",
-    method: "STRIPE",
-    amount: "120.00",
-    currency: "EGP",
-  })
   mocks.savedCard.mockReturnValue({ card: { brand: "visa", last4: "4242" } })
 })
 

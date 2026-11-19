@@ -2312,59 +2312,6 @@ does not own the payment.
 
 ---
 
-#### P3 — `POST /payments`
-
-**Role:** Rider owner · **Status:** Implemented
-
-Create or reuse the Stripe PaymentIntent for a completed, unpaid STRIPE ride.
-The ride ID is sent in the body; the rider comes from the access token.
-
-**Request body**
-
-| Field | Type | Required | Rules |
-| --- | --- | --- | --- |
-| `rideId` | string | Yes | UUID of a `COMPLETED` ride owned by the caller with `paymentMethod = STRIPE` |
-
-**Rules**
-
-- A missing payment creates attempt 1. A `FAILED` or `CANCELLED` latest payment
-  creates a new row with `attempt + 1`; previous attempts are preserved.
-- A `PENDING` or `PROCESSING` payment reuses its existing PaymentIntent. Stripe
-  calls use the idempotency key `<rideId>:<attempt>`.
-- Paid/refunded payments are rejected. All state transitions remain backend-only.
-- Ride completion no longer invokes P3. It enqueues a `payment.charge` job that
-  charges the saved card off-session; P3 remains only for compatibility and is
-  not used by rider-facing flows.
-- When the rider has a saved card from P11, the PaymentIntent is created with
-  the Stripe Customer, PaymentMethod, `confirm: true`, and `off_session: true`.
-  Without a saved card, or when Stripe rejects the off-session charge, the job
-  retries with backoff instead of asking the rider to pay.
-- When the assigned driver has an onboarded Connect account, the PaymentIntent
-  uses a destination charge to that account and sets `application_fee_amount`
-  from `commission` in minor units. Without an onboarded account, the intent is
-  created normally and no payout is attempted.
-
-**Response — `201 Created`**
-
-```json
-{
-  "paymentId": "…",
-  "rideId": "…",
-  "attempt": 1,
-  "amount": "120.00",
-  "currency": "EGP",
-  "status": "PENDING",
-  "clientSecret": "pi_…_secret_…",
-  "publishableKey": "pk_test_…"
-}
-```
-
-**Errors:** `400` for an invalid body; `403` without the `RIDER` role;
-`409 PAYMENT_NOT_ALLOWED`; `500 STRIPE_NOT_CONFIGURED` when the publishable key
-is missing; `502 STRIPE_CLIENT_SECRET_MISSING` if Stripe omits the secret.
-
----
-
 #### P7 — `POST /payments/webhook`
 
 **Role:** Public · **Status:** Implemented
@@ -3094,7 +3041,7 @@ remaining rows are future settings):
 | --- | --- | --- | --- |
 | `STRIPE_SECRET_KEY` | For Stripe rides | — | Stripe server key for PaymentIntents, Connect accounts, and destination charges |
 | `STRIPE_WEBHOOK_SECRET` | For Stripe rides | — | Verifies `Stripe-Signature` on P7 |
-| `STRIPE_PUBLISHABLE_KEY` | For Stripe rides | — | Returned by P11/P3 for Stripe.js card setup; post-ride charges are off-session |
+| `STRIPE_PUBLISHABLE_KEY` | For Stripe rides | — | Returned by P11 for Stripe.js card setup; post-ride charges are off-session |
 | `STRIPE_CONNECT_COUNTRY` | For driver payouts | `US` | Two-letter country for Accounts v2 connected accounts; use your Stripe platform country |
 | `STRIPE_CONNECT_REFRESH_URL` | For driver payouts | — | Absolute URL Stripe uses when an onboarding link expires |
 | `STRIPE_CONNECT_RETURN_URL` | For driver payouts | — | Absolute URL Stripe redirects to after onboarding |
