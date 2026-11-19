@@ -11,6 +11,7 @@ import type {
   Ride,
   RideCompletionResponse,
   RideHistoryQuery,
+  RideRating,
   RouteGeometry,
   UpdateRideFareInput,
 } from "./ride-types"
@@ -166,6 +167,14 @@ export const ridesApi = {
   cancel(rideId: string, token: string) {
     return apiRequest<Ride>(`/rides/${rideId}/cancel`, {
       method: "POST",
+      token,
+    })
+  },
+
+  rateRide(rideId: string, rating: number, token: string) {
+    return apiRequest<RideRating>(`/rides/${rideId}/rating`, {
+      method: "POST",
+      body: { rating },
       token,
     })
   },

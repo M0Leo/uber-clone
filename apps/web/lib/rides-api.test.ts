@@ -106,3 +106,15 @@ describe("ridesApi driver actions", () => {
     })
   })
 })
+
+describe("ridesApi rider rating", () => {
+  it("posts a star rating to the ride rating endpoint", async () => {
+    await ridesApi.rateRide("ride-1", 4, "token")
+
+    expect(requestMock).toHaveBeenCalledWith("/rides/ride-1/rating", {
+      method: "POST",
+      body: { rating: 4 },
+      token: "token",
+    })
+  })
+})

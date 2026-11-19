@@ -90,6 +90,20 @@ export interface Ride {
   updatedAt: string
 }
 
+export interface RideRating {
+  id: string
+  rideId: string
+  riderId: string
+  driverId: string
+  rating: string
+  feedback: string | null
+  createdAt: string
+}
+
+export interface RateRideInput {
+  rating: number
+}
+
 export interface RideHistoryQuery {
   page?: number
   limit?: number

@@ -97,6 +97,25 @@ export function useActiveRide() {
   })
 }
 
+export function useRateRide() {
+  const token = useAuthStore((state) => state.accessToken)
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (input: { rideId: string; rating: number }) => {
+      if (!token) {
+        throw new Error("Not authenticated")
+      }
+
+      return ridesApi.rateRide(input.rideId, input.rating, token)
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: rideKeys.all })
+      void queryClient.invalidateQueries({ queryKey: driverKeys.all })
+    },
+  })
+}
+
 export function useRideHistory({
   page = 1,
   limit = 20,
