@@ -3,6 +3,8 @@ import type { JwtService } from "@nestjs/jwt";
 import { createAdapter } from "@socket.io/redis-adapter";
 import {
   REALTIME_EVENTS,
+  REALTIME_ROOMS,
+  type DriverLocationUpdatedPayload,
   type RideOfferClosedPayload,
   type RideOfferPayload,
   type RideSearchingPayload,
@@ -156,6 +158,7 @@ describe("RealtimeGateway connection", () => {
 
     expect(jwtService.verifyAsync).toHaveBeenCalledWith("access-token");
     expect(socket.join).toHaveBeenCalledWith("rider:user-1");
+    expect(socket.join).toHaveBeenCalledWith(REALTIME_ROOMS.driverLocations);
     expect(prisma.driver.findUnique).not.toHaveBeenCalled();
     expect(socket.disconnect).not.toHaveBeenCalled();
   });
@@ -186,7 +189,11 @@ describe("RealtimeGateway connection", () => {
       select: { id: true },
     });
     expect(socket.join).toHaveBeenNthCalledWith(1, "rider:user-1");
-    expect(socket.join).toHaveBeenNthCalledWith(2, "driver:driver-1");
+    expect(socket.join).toHaveBeenNthCalledWith(
+      2,
+      REALTIME_ROOMS.driverLocations,
+    );
+    expect(socket.join).toHaveBeenNthCalledWith(3, "driver:driver-1");
     expect(socket.data).toMatchObject({ driverId: "driver-1" });
     expect(socket.disconnect).not.toHaveBeenCalled();
   });
@@ -234,6 +241,13 @@ describe("RealtimeGateway publisher", () => {
     rideId: "ride-1",
     status: "ACCEPTED",
   } as RideUpdatedPayload;
+  const driverLocation = {
+    driverId: "driver-1",
+    latitude: 30.0,
+    longitude: 31.0,
+    updatedAt: "2026-11-19T16:00:00.000Z",
+    available: true,
+  } as DriverLocationUpdatedPayload;
 
   it("sends ride offers to the driver room", () => {
     const { gateway, to, emit } = createPublisher();
@@ -262,6 +276,18 @@ describe("RealtimeGateway publisher", () => {
     expect(emit).toHaveBeenCalledWith(
       REALTIME_EVENTS.rideSearching,
       searching,
+    );
+  });
+
+  it("broadcasts driver locations to the shared location room", () => {
+    const { gateway, to, emit } = createPublisher();
+
+    gateway.emitDriverLocation(driverLocation);
+
+    expect(to).toHaveBeenCalledWith(REALTIME_ROOMS.driverLocations);
+    expect(emit).toHaveBeenCalledWith(
+      REALTIME_EVENTS.driverLocationUpdated,
+      driverLocation,
     );
   });
 

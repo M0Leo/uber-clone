@@ -265,7 +265,25 @@ describe("useRideRealtimeSync", () => {
       </QueryClientProvider>
     )
 
-    return { invalidateSpy }
+    return { invalidateSpy, client }
+  }
+
+  function setActiveRide(
+    client: QueryClient,
+    overrides: Record<string, unknown> = {}
+  ) {
+    client.setQueryData(rideKeys.active("rider-1"), {
+      dispatchState: "SEARCHING",
+      ride: {
+        id: "ride-1",
+        riderId: "rider-1",
+        driverId: null,
+        status: "REQUESTED",
+        pickup: { latitude: 30, longitude: 31, address: "Pickup" },
+        dropoff: { latitude: 30.1, longitude: 31.1, address: "Dropoff" },
+        ...overrides,
+      },
+    })
   }
 
   it("invalidates ride and driver queries on ride:updated", () => {
@@ -307,6 +325,110 @@ describe("useRideRealtimeSync", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: rideKeys.all })
     expect(invalidateSpy).not.toHaveBeenCalledWith({
       queryKey: driverKeys.all,
+    })
+  })
+
+  it("adds a nearby driver from a realtime location event", () => {
+    const { client, invalidateSpy } = setup()
+    setActiveRide(client)
+    client.setQueryData(rideKeys.nearbyDrivers("ride-1"), { drivers: [] })
+
+    act(() => {
+      realtime.emit(REALTIME_EVENTS.driverLocationUpdated, {
+        driverId: "driver-1",
+        latitude: 30.01,
+        longitude: 31.01,
+        updatedAt: "2026-11-19T16:00:00.000Z",
+        available: true,
+      })
+    })
+
+    expect(client.getQueryData(rideKeys.nearbyDrivers("ride-1"))).toEqual({
+      drivers: [
+        {
+          driverId: "driver-1",
+          latitude: 30.01,
+          longitude: 31.01,
+          updatedAt: "2026-11-19T16:00:00.000Z",
+        },
+      ],
+    })
+    expect(invalidateSpy).not.toHaveBeenCalled()
+  })
+
+  it("ignores a nearby location outside the search radius", () => {
+    const { client } = setup()
+    setActiveRide(client)
+    client.setQueryData(rideKeys.nearbyDrivers("ride-1"), { drivers: [] })
+
+    act(() => {
+      realtime.emit(REALTIME_EVENTS.driverLocationUpdated, {
+        driverId: "driver-1",
+        latitude: 31,
+        longitude: 32,
+        updatedAt: "2026-11-19T16:00:00.000Z",
+        available: true,
+      })
+    })
+
+    expect(client.getQueryData(rideKeys.nearbyDrivers("ride-1"))).toEqual({
+      drivers: [],
+    })
+  })
+
+  it("removes a nearby driver when it becomes unavailable", () => {
+    const { client } = setup()
+    setActiveRide(client)
+    client.setQueryData(rideKeys.nearbyDrivers("ride-1"), {
+      drivers: [
+        {
+          driverId: "driver-1",
+          latitude: 30.01,
+          longitude: 31.01,
+          updatedAt: "2026-11-19T15:59:00.000Z",
+        },
+      ],
+    })
+
+    act(() => {
+      realtime.emit(REALTIME_EVENTS.driverLocationUpdated, {
+        driverId: "driver-1",
+        latitude: 30.01,
+        longitude: 31.01,
+        updatedAt: "2026-11-19T16:00:00.000Z",
+        available: false,
+      })
+    })
+
+    expect(client.getQueryData(rideKeys.nearbyDrivers("ride-1"))).toEqual({
+      drivers: [],
+    })
+  })
+
+  it("updates the assigned driver location from realtime events", () => {
+    const { client } = setup()
+    setActiveRide(client, {
+      status: "ACCEPTED",
+      driverId: "driver-1",
+    })
+    client.setQueryData(rideKeys.driverLocation("ride-1"), { location: null })
+
+    act(() => {
+      realtime.emit(REALTIME_EVENTS.driverLocationUpdated, {
+        driverId: "driver-1",
+        latitude: 30.02,
+        longitude: 31.02,
+        updatedAt: "2026-11-19T16:00:00.000Z",
+        available: false,
+      })
+    })
+
+    expect(client.getQueryData(rideKeys.driverLocation("ride-1"))).toEqual({
+      location: {
+        latitude: 30.02,
+        longitude: 31.02,
+        updatedAt: "2026-11-19T16:00:00.000Z",
+      },
     })
   })
 })

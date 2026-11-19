@@ -415,13 +415,23 @@ export class DriversService {
       );
     }
 
-    return {
-      latitude: result.updated.currentLatitude?.toNumber() ?? dto.latitude,
-      longitude: result.updated.currentLongitude?.toNumber() ?? dto.longitude,
-      updatedAt: (
-        result.updated.lastLocationUpdate ?? new Date()
-      ).toISOString(),
-    };
+    const latitude =
+      result.updated.currentLatitude?.toNumber() ?? dto.latitude;
+    const longitude =
+      result.updated.currentLongitude?.toNumber() ?? dto.longitude;
+    const updatedAt = (
+      result.updated.lastLocationUpdate ?? new Date()
+    ).toISOString();
+
+    this.realtime.emitDriverLocation({
+      driverId: result.driverId,
+      latitude,
+      longitude,
+      updatedAt,
+      available: result.nextStatus === "IDLE",
+    });
+
+    return { latitude, longitude, updatedAt };
   }
 
   async heartbeat(userId: string): Promise<{ status: string }> {

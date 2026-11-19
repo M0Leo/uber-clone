@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
+import { animateMarkerTo } from "@/lib/map-marker-animation"
 import { useTheme } from "next-themes"
 import {
   GeolocateControl,
@@ -109,7 +110,11 @@ export function RideMap({
   const pickupMarker = useRef<Marker | null>(null)
   const dropoffMarker = useRef<Marker | null>(null)
   const driverMarker = useRef<Marker | null>(null)
+  const driverAnimation = useRef<(() => void) | null>(null)
   const nearbyDriverMarkers = useRef(new globalThis.Map<string, Marker>())
+  const nearbyDriverAnimations = useRef(
+    new globalThis.Map<string, () => void>()
+  )
   const hasCenteredOnDriver = useRef(false)
   const lastFitKey = useRef("")
   const onMapClickRef = useRef(onMapClick)
@@ -418,9 +423,12 @@ export function RideMap({
 
     if (!map) return
 
+    driverAnimation.current?.()
+
     if (!driverLocation) {
       driverMarker.current?.remove()
       driverMarker.current = null
+      driverAnimation.current = null
       return
     }
 
@@ -437,8 +445,9 @@ export function RideMap({
       driverMarker.current = new Marker({ element })
         .setLngLat(lngLat)
         .addTo(map)
+      driverAnimation.current = null
     } else {
-      driverMarker.current.setLngLat(lngLat)
+      driverAnimation.current = animateMarkerTo(driverMarker.current, lngLat)
     }
   }, [driverKey, driverLocation, isReady])
 
@@ -455,6 +464,8 @@ export function RideMap({
 
     for (const [driverId, marker] of nearbyDriverMarkers.current) {
       if (!activeDriverIds.has(driverId)) {
+        nearbyDriverAnimations.current.get(driverId)?.()
+        nearbyDriverAnimations.current.delete(driverId)
         marker.remove()
         nearbyDriverMarkers.current.delete(driverId)
       }
@@ -465,7 +476,11 @@ export function RideMap({
       const existing = nearbyDriverMarkers.current.get(driver.driverId)
 
       if (existing) {
-        existing.setLngLat(lngLat)
+        nearbyDriverAnimations.current.get(driver.driverId)?.()
+        nearbyDriverAnimations.current.set(
+          driver.driverId,
+          animateMarkerTo(existing, lngLat)
+        )
         continue
       }
 
@@ -481,13 +496,25 @@ export function RideMap({
 
   useEffect(() => {
     const markers = nearbyDriverMarkers.current
+    const animations = nearbyDriverAnimations.current
 
     return () => {
+      for (const stop of animations.values()) {
+        stop()
+      }
+      animations.clear()
+
       for (const marker of markers.values()) {
         marker.remove()
       }
 
       markers.clear()
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      driverAnimation.current?.()
     }
   }, [])
 

@@ -202,7 +202,7 @@ describe("useNearbyDrivers", () => {
     expect(nearbyDriversMock).toHaveBeenCalledWith("ride-1", "token")
   })
 
-  it("refetches nearby drivers while the ride is searching", async () => {
+  it("keeps polling nearby drivers slowly as a realtime fallback", async () => {
     vi.useFakeTimers()
 
     try {
@@ -217,7 +217,7 @@ describe("useNearbyDrivers", () => {
       expect(nearbyDriversMock).toHaveBeenCalledTimes(1)
 
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(10_000)
+        await vi.advanceTimersByTimeAsync(30_000)
       })
 
       await vi.waitFor(() => expect(nearbyDriversMock).toHaveBeenCalledTimes(2))

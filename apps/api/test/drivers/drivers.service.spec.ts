@@ -96,6 +96,7 @@ function createService() {
   };
   const realtime = {
     emitOfferClosed: jest.fn(),
+    emitDriverLocation: jest.fn(),
   };
   const dispatch = {
     resolveOffer: jest.fn().mockResolvedValue(true),
@@ -234,6 +235,65 @@ describe("DriversService", () => {
       }),
     );
     expect(locations.upsert).toHaveBeenCalledWith("driver-1", 30.0, 31.0);
+  });
+
+  it("broadcasts an available location for an idle driver", async () => {
+    const { service, tx, realtime } = createService();
+    const updatedAt = new Date("2026-11-19T16:00:00.000Z");
+    tx.driver.findUnique.mockResolvedValue(
+      driverRow({ status: "IDLE", isOnline: true, isAvailable: true }),
+    );
+    tx.driver.update.mockResolvedValue(
+      driverRow({
+        status: "IDLE",
+        currentLatitude: decimal(30.0),
+        currentLongitude: decimal(31.0),
+        lastLocationUpdate: updatedAt,
+      }),
+    );
+
+    await service.updateLocation("user-1", {
+      latitude: 30.0,
+      longitude: 31.0,
+    });
+
+    expect(realtime.emitDriverLocation).toHaveBeenCalledWith({
+      driverId: "driver-1",
+      latitude: 30.0,
+      longitude: 31.0,
+      updatedAt: updatedAt.toISOString(),
+      available: true,
+    });
+  });
+
+  it("broadcasts an unavailable location when a driver becomes busy", async () => {
+    const { service, tx, realtime } = createService();
+    const updatedAt = new Date("2026-11-19T16:00:00.000Z");
+    tx.driver.findUnique.mockResolvedValue(
+      driverRow({ status: "IDLE", isOnline: true, isAvailable: true }),
+    );
+    tx.ride.count.mockResolvedValue(1);
+    tx.driver.update.mockResolvedValue(
+      driverRow({
+        status: "BUSY",
+        currentLatitude: decimal(30.0),
+        currentLongitude: decimal(31.0),
+        lastLocationUpdate: updatedAt,
+      }),
+    );
+
+    await service.updateLocation("user-1", {
+      latitude: 30.0,
+      longitude: 31.0,
+    });
+
+    expect(realtime.emitDriverLocation).toHaveBeenCalledWith({
+      driverId: "driver-1",
+      latitude: 30.0,
+      longitude: 31.0,
+      updatedAt: updatedAt.toISOString(),
+      available: false,
+    });
   });
 
   it("refreshes the heartbeat and GEO entry for an idle driver", async () => {

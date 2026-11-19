@@ -10,6 +10,8 @@ import {
 import {
   REALTIME_EVENTS,
   REALTIME_NAMESPACE,
+  REALTIME_ROOMS,
+  type DriverLocationUpdatedPayload,
   type PaymentUpdatedPayload,
   type RideOfferClosedPayload,
   type RideOfferPayload,
@@ -65,6 +67,7 @@ export class RealtimeGateway
       const user = await authenticateSocketToken(this.jwtService, token);
 
       await socket.join(`rider:${user.id}`);
+      await socket.join(REALTIME_ROOMS.driverLocations);
 
       if (user.role === "DRIVER") {
         const driver = await this.prisma.driver.findUnique({
@@ -136,6 +139,14 @@ export class RealtimeGateway
         payload,
       );
     }
+  }
+
+  emitDriverLocation(payload: DriverLocationUpdatedPayload): void {
+    this.emitToRoom(
+      REALTIME_ROOMS.driverLocations,
+      REALTIME_EVENTS.driverLocationUpdated,
+      payload,
+    );
   }
 
   emitPaymentUpdated(

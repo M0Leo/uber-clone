@@ -158,7 +158,7 @@ export function useRiderDriverLocation(ride: Ride | null) {
       return ridesApi.driverLocation(rideId, token)
     },
     enabled: Boolean(token && rideId && isActive),
-    refetchInterval: isActive ? 5_000 : false,
+    refetchInterval: isActive ? 30_000 : false,
     select: (data) => (isActive ? data : { location: null }),
   })
 }
@@ -230,7 +230,7 @@ export function useNearbyDrivers(ride: Ride | null) {
       return ridesApi.nearbyDrivers(rideId, token)
     },
     enabled: Boolean(token && rideId && isSearching),
-    refetchInterval: isSearching ? 10_000 : false,
+    refetchInterval: isSearching ? 30_000 : false,
     select: (data) => (isSearching ? data : { drivers: [] }),
   })
 }

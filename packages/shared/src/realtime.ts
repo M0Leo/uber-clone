@@ -1,10 +1,15 @@
 export const REALTIME_NAMESPACE = "/realtime";
 
+export const REALTIME_ROOMS = {
+  driverLocations: "drivers:locations",
+} as const;
+
 export const REALTIME_EVENTS = {
   rideOffer: "ride:offer",
   offerClosed: "offer:closed",
   rideSearching: "ride:searching",
   rideUpdated: "ride:updated",
+  driverLocationUpdated: "driver:location:updated",
   paymentUpdated: "payment:updated",
 } as const;
 
@@ -46,6 +51,14 @@ export interface RideSearchingPayload {
 export interface RideUpdatedPayload {
   rideId: string;
   status: "REQUESTED" | "ACCEPTED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
+}
+
+export interface DriverLocationUpdatedPayload {
+  driverId: string;
+  latitude: number;
+  longitude: number;
+  updatedAt: string;
+  available: boolean;
 }
 
 export interface PaymentUpdatedPayload {
