@@ -61,6 +61,24 @@ export function useCreateSetupIntent() {
   })
 }
 
+export function useVerifySetupIntent() {
+  const token = useAuthStore((state) => state.accessToken)
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (setupIntentId: string) => {
+      if (!token) {
+        throw new Error("Not authenticated")
+      }
+
+      return paymentsApi.verifySetupIntent(setupIntentId, token)
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: paymentKeys.card() })
+    },
+  })
+}
+
 export function useCreatePaymentIntent() {
   const token = useAuthStore((state) => state.accessToken)
   const queryClient = useQueryClient()

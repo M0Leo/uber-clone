@@ -14,7 +14,6 @@ import {
   RotateCcw,
 } from "lucide-react"
 
-import { CardSetupForm } from "@/components/app/card-setup-form"
 import { PlaceSearch } from "@/components/app/place-search"
 import { RideMap } from "@/components/app/ride-map"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -40,7 +39,6 @@ export default function NewRidePage() {
   const [dropoff, setDropoff] = useState<Place | null>(null)
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("CASH")
   const [cardGuideOpen, setCardGuideOpen] = useState(false)
-  const [showCardSetup, setShowCardSetup] = useState(false)
   const [fareDraft, setFareDraft] = useState("")
   const [fareTouched, setFareTouched] = useState(false)
   const [formResetKey, setFormResetKey] = useState(0)
@@ -67,11 +65,6 @@ export default function NewRidePage() {
   const hasRoute = pickup !== null && dropoff !== null && !samePlace
   const savedCardDetails = savedCard.data?.card ?? null
   const hasSavedCard = savedCardDetails !== null
-  const needsCardSetup =
-    paymentMethod === "STRIPE" &&
-    (savedCard.isLoading || showCardSetup || !hasSavedCard)
-  const showSetupForm =
-    paymentMethod === "STRIPE" && (showCardSetup || !hasSavedCard)
   const suggestedFare =
     estimate.data !== undefined
       ? Math.max(1, Math.round(Number(estimate.data.estimatedFare)))
@@ -97,7 +90,6 @@ export default function NewRidePage() {
     !estimate.isFetching &&
     !createRide.isPending &&
     !isResolving &&
-    !needsCardSetup &&
     fareIsValid
   )
   const isActiveRideError =
@@ -134,6 +126,21 @@ export default function NewRidePage() {
       writeBookingDraft({ pickup, dropoff })
     }
   }, [dropoff, pickup])
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("card") === "saved") {
+      setPaymentMethod("STRIPE")
+    }
+  }, [])
+
+  function selectCard(): void {
+    if (!hasSavedCard) {
+      router.push("/profile?next=/rides/new")
+      return
+    }
+
+    setPaymentMethod("STRIPE")
+  }
 
   function resetFare(): void {
     setFareTouched(false)
@@ -183,7 +190,6 @@ export default function NewRidePage() {
       estimate.isError ||
       estimate.isFetching ||
       isResolving ||
-      needsCardSetup ||
       !fareIsValid ||
       createRide.isPending
     ) {
@@ -419,10 +425,7 @@ export default function NewRidePage() {
                       name="paymentMethod"
                       value="CASH"
                       checked={paymentMethod === "CASH"}
-                      onChange={() => {
-                        setPaymentMethod("CASH")
-                        setShowCardSetup(false)
-                      }}
+                      onChange={() => setPaymentMethod("CASH")}
                       className="mt-1 size-4 accent-[var(--signal)]"
                     />
                     <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
@@ -450,7 +453,7 @@ export default function NewRidePage() {
                       name="paymentMethod"
                       value="STRIPE"
                       checked={paymentMethod === "STRIPE"}
-                      onChange={() => setPaymentMethod("STRIPE")}
+                      onChange={selectCard}
                       className="mt-1 size-4 accent-[var(--signal)]"
                     />
                     <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
@@ -461,40 +464,10 @@ export default function NewRidePage() {
                       <span className="block text-xs text-muted-foreground">
                         {hasSavedCard && savedCardDetails
                           ? `${savedCardDetails.brand.charAt(0).toUpperCase()}${savedCardDetails.brand.slice(1)} •••• ${savedCardDetails.last4}`
-                          : "Save your card securely before requesting"}
+                          : "Add a card in your profile"}
                       </span>
                     </span>
                   </label>
-
-                  {paymentMethod === "STRIPE" && showSetupForm && (
-                    <div className="ml-7 rounded-xl border bg-background/60 p-3">
-                      <CardSetupForm
-                        onSaved={() => {
-                          setShowCardSetup(false)
-                          void savedCard.refetch()
-                        }}
-                      />
-                    </div>
-                  )}
-
-                  {paymentMethod === "STRIPE" &&
-                    hasSavedCard &&
-                    savedCardDetails &&
-                    !showSetupForm && (
-                      <div className="ml-7 flex items-center justify-between gap-3 rounded-xl border bg-background/60 p-3">
-                        <p className="text-sm font-medium">
-                          {`${savedCardDetails.brand.charAt(0).toUpperCase()}${savedCardDetails.brand.slice(1)} •••• ${savedCardDetails.last4}`}
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setShowCardSetup(true)}
-                          disabled={createRide.isPending}
-                          className="text-xs font-medium text-muted-foreground underline underline-offset-4 transition-colors hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-                        >
-                          Change card
-                        </button>
-                      </div>
-                    )}
 
                   <div className="ml-7 mt-2.5">
                     <button
@@ -511,9 +484,8 @@ export default function NewRidePage() {
                       hidden={!cardGuideOpen}
                       className="mt-2 text-xs leading-relaxed text-muted-foreground"
                     >
-                      Choose Card, save your card in Stripe&apos;s secure form
-                      before requesting, then we&apos;ll charge it after your ride
-                      is completed.
+                      Choose Card, add it in your profile, then we&apos;ll charge
+                      it after your ride is completed.
                     </p>
                   </div>
                 </div>

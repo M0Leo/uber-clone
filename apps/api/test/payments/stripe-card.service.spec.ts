@@ -35,7 +35,10 @@ function createService(overrides: Record<string, unknown> = {}) {
         ...user,
         ...data,
       })),
-      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      updateMany: jest.fn().mockImplementation(async ({ data }) => {
+        Object.assign(user, data);
+        return { count: 1 };
+      }),
     },
   };
   const stripe = {
@@ -47,6 +50,7 @@ function createService(overrides: Record<string, unknown> = {}) {
         id: "seti_1",
         client_secret: "seti_secret_1",
       }),
+      retrieve: jest.fn(),
     },
     paymentMethods: {
       retrieve: jest.fn().mockResolvedValue({
@@ -200,6 +204,81 @@ describe("StripeCardService", () => {
       setupIntent({ metadata: {}, payment_method: null }),
     );
 
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("records the card after verifying a succeeded SetupIntent with Stripe", async () => {
+    const { service, prisma, stripe } = createService({
+      stripeCustomerId: "cus_existing",
+    });
+    stripe.setupIntents.retrieve.mockResolvedValue(
+      setupIntent({ status: "succeeded" }),
+    );
+    const verify = (
+      service as unknown as {
+        verifySetupIntent: (
+          userId: string,
+          setupIntentId: string,
+        ) => Promise<{ card: { brand: string; last4: string } | null }>;
+      }
+    ).verifySetupIntent.bind(service);
+
+    await expect(verify("user-1", "seti_1")).resolves.toEqual({
+      card: { brand: "visa", last4: "4242" },
+    });
+    expect(stripe.setupIntents.retrieve).toHaveBeenCalledWith("seti_1");
+    expect(prisma.user.updateMany).toHaveBeenCalledWith({
+      where: { id: "user-1" },
+      data: {
+        stripeCustomerId: "cus_existing",
+        stripePaymentMethodId: "pm_1",
+        cardBrand: "visa",
+        cardLast4: "4242",
+      },
+    });
+  });
+
+  it("rejects a verified SetupIntent that belongs to another rider", async () => {
+    const { service, prisma, stripe } = createService({
+      stripeCustomerId: "cus_existing",
+    });
+    stripe.setupIntents.retrieve.mockResolvedValue(
+      setupIntent({ status: "succeeded", metadata: { userId: "user-2" } }),
+    );
+    const verify = (
+      service as unknown as {
+        verifySetupIntent: (userId: string, setupIntentId: string) => Promise<unknown>;
+      }
+    ).verifySetupIntent.bind(service);
+
+    await expect(verify("user-1", "seti_1")).rejects.toMatchObject({
+      response: expect.objectContaining({
+        statusCode: 403,
+        code: "SETUP_INTENT_OWNER_MISMATCH",
+      }),
+    });
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("rejects a SetupIntent that has not succeeded", async () => {
+    const { service, prisma, stripe } = createService({
+      stripeCustomerId: "cus_existing",
+    });
+    stripe.setupIntents.retrieve.mockResolvedValue(
+      setupIntent({ status: "requires_action" }),
+    );
+    const verify = (
+      service as unknown as {
+        verifySetupIntent: (userId: string, setupIntentId: string) => Promise<unknown>;
+      }
+    ).verifySetupIntent.bind(service);
+
+    await expect(verify("user-1", "seti_1")).rejects.toMatchObject({
+      response: expect.objectContaining({
+        statusCode: 409,
+        code: "SETUP_INTENT_NOT_SUCCEEDED",
+      }),
+    });
     expect(prisma.user.updateMany).not.toHaveBeenCalled();
   });
 });

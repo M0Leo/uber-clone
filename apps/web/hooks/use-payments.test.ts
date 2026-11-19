@@ -2,19 +2,28 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   useQuery: vi.fn(),
+  useMutation: vi.fn(),
+  invalidateQueries: vi.fn(),
+  verifySetupIntent: vi.fn(),
 }))
 
 vi.mock("@tanstack/react-query", () => ({
   useQuery: mocks.useQuery,
-  useMutation: vi.fn(),
-  useQueryClient: vi.fn(() => ({ invalidateQueries: vi.fn() })),
+  useMutation: mocks.useMutation,
+  useQueryClient: vi.fn(() => ({ invalidateQueries: mocks.invalidateQueries })),
 }))
 
 vi.mock("@/stores/auth-store", () => ({
   useAuthStore: () => "token-1",
 }))
 
-import { useSavedCard } from "./use-payments"
+vi.mock("@/lib/payments-api", () => ({
+  paymentsApi: {
+    verifySetupIntent: mocks.verifySetupIntent,
+  },
+}))
+
+import { useSavedCard, useVerifySetupIntent } from "./use-payments"
 
 describe("useSavedCard", () => {
   beforeEach(() => {
@@ -37,5 +46,39 @@ describe("useSavedCard", () => {
         state: { data: { card: { brand: "visa", last4: "4242" } } },
       })
     ).toBe(false)
+  })
+})
+
+describe("useVerifySetupIntent", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.verifySetupIntent.mockResolvedValue({
+      card: { brand: "visa", last4: "4242" },
+    })
+  })
+
+  it("verifies the SetupIntent and refreshes the saved card", async () => {
+    let mutationOptions: {
+      mutationFn: (setupIntentId: string) => Promise<unknown>
+      onSuccess: () => void
+    } | null = null
+    mocks.useMutation.mockImplementation((options) => {
+      mutationOptions = options
+      return { mutateAsync: options.mutationFn }
+    })
+
+    const result = useVerifySetupIntent() as unknown as {
+      mutateAsync: (setupIntentId: string) => Promise<unknown>
+    }
+    await result.mutateAsync("seti_1")
+
+    expect(mocks.verifySetupIntent).toHaveBeenCalledWith("seti_1", "token-1")
+    const captured = mutationOptions as unknown as {
+      onSuccess: () => void
+    } | null
+    captured?.onSuccess()
+    expect(mocks.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ["payments", "card"],
+    })
   })
 })

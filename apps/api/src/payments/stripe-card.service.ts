@@ -66,6 +66,54 @@ export class StripeCardService {
     };
   }
 
+  async verifySetupIntent(
+    userId: string,
+    setupIntentId: string,
+  ): Promise<SavedCardResponse> {
+    const setupIntent =
+      await this.stripe.setupIntents.retrieve(setupIntentId);
+    const customerId =
+      typeof setupIntent.customer === "string"
+        ? setupIntent.customer
+        : setupIntent.customer?.id;
+    const user = await this.findUser(userId);
+
+    if (setupIntent.metadata?.userId !== userId) {
+      throw new DomainException(
+        403,
+        "SETUP_INTENT_OWNER_MISMATCH",
+        "This card setup does not belong to you",
+      );
+    }
+
+    if (
+      setupIntent.status !== "succeeded" ||
+      !setupIntent.payment_method
+    ) {
+      throw new DomainException(
+        409,
+        "SETUP_INTENT_NOT_SUCCEEDED",
+        "Card setup is not complete",
+      );
+    }
+
+    if (
+      user.stripeCustomerId &&
+      customerId &&
+      customerId !== user.stripeCustomerId
+    ) {
+      throw new DomainException(
+        403,
+        "SETUP_INTENT_OWNER_MISMATCH",
+        "This card setup does not belong to you",
+      );
+    }
+
+    await this.recordSetupIntent(setupIntent);
+
+    return this.getSavedCard(userId);
+  }
+
   async getChargeCard(userId: string): Promise<ChargeCard | null> {
     const user = await this.findUser(userId);
 

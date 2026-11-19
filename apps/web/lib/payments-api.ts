@@ -29,6 +29,14 @@ export const paymentsApi = {
     })
   },
 
+  verifySetupIntent(setupIntentId: string, token: string) {
+    return apiRequest<SavedCardResponse>("/payments/setup-intent/verify", {
+      method: "POST",
+      body: { setupIntentId },
+      token,
+    })
+  },
+
   savedCard(token: string) {
     return apiRequest<SavedCardResponse>("/payments/card", { token })
   },

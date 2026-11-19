@@ -1,14 +1,15 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   createRide: vi.fn(),
   savedCard: vi.fn(),
+  routerPush: vi.fn(),
 }))
 
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ replace: vi.fn() }),
+  useRouter: () => ({ replace: vi.fn(), push: mocks.routerPush }),
 }))
 
 vi.mock("@/components/app/place-search", () => ({
@@ -101,12 +102,14 @@ async function chooseRoute(user: ReturnType<typeof userEvent.setup>) {
 beforeEach(() => {
   vi.clearAllMocks()
   window.sessionStorage.clear()
+  window.history.replaceState({}, "", "/rides/new")
   mocks.savedCard.mockReturnValue({ card: null })
 })
 
 describe("new ride payment method", () => {
   it("allows selecting Card and shows the booking card guide", async () => {
     const user = userEvent.setup()
+    mocks.savedCard.mockReturnValue({ card: { brand: "visa", last4: "4242" } })
     render(<NewRidePage />)
 
     const card = screen.getByRole("radio", { name: /Card/ })
@@ -117,7 +120,7 @@ describe("new ride payment method", () => {
     expect(card).toBeChecked()
     expect(
       screen.getByText(
-        "Choose Card, save your card in Stripe's secure form before requesting, then we'll charge it after your ride is completed."
+        "Choose Card, add it in your profile, then we'll charge it after your ride is completed."
       )
     ).toBeTruthy()
   })
@@ -127,7 +130,7 @@ describe("new ride payment method", () => {
     render(<NewRidePage />)
 
     expect(
-      screen.queryByText(/save your card in Stripe's secure form/i)
+      screen.queryByText(/add it in your profile/i)
     ).not.toBeVisible()
 
     await user.click(
@@ -136,7 +139,7 @@ describe("new ride payment method", () => {
 
     expect(
       screen.getByText(
-        "Choose Card, save your card in Stripe's secure form before requesting, then we'll charge it after your ride is completed."
+        "Choose Card, add it in your profile, then we'll charge it after your ride is completed."
       )
     ).toBeVisible()
   })
@@ -152,36 +155,24 @@ describe("new ride payment method", () => {
     expect(mocks.createRide).not.toHaveBeenCalled()
   })
 
-  it("requires a saved card before requesting a Card ride", async () => {
+  it("takes the rider to Profile when Card is selected without a saved card", async () => {
     const user = userEvent.setup()
     render(<NewRidePage />)
-    await chooseRoute(user)
-
-    expect(screen.getByRole("button", { name: /request ride/i })).toBeEnabled()
 
     await user.click(screen.getByRole("radio", { name: /Card/ }))
 
-    expect(screen.getByTestId("card-setup-form")).toBeTruthy()
-    expect(screen.getByRole("button", { name: /request ride/i })).toBeDisabled()
+    expect(mocks.routerPush).toHaveBeenCalledWith("/profile?next=/rides/new")
+    expect(screen.queryByTestId("card-setup-form")).toBeNull()
   })
 
-  it("enables the ride request after the card is saved", async () => {
-    const user = userEvent.setup()
-    const { rerender } = render(<NewRidePage />)
-    await chooseRoute(user)
-    await user.click(screen.getByRole("radio", { name: /Card/ }))
+  it("keeps Card selected when the rider returns from Profile", async () => {
+    window.history.replaceState({}, "", "/rides/new?card=saved")
+    render(<NewRidePage />)
 
-    mocks.savedCard.mockReturnValue({ card: { brand: "visa", last4: "4242" } })
-    await user.click(screen.getByRole("button", { name: /simulate card saved/i }))
-    rerender(<NewRidePage />)
-
-    await waitFor(() => {
-      expect(screen.getAllByText("Visa •••• 4242").length).toBeGreaterThan(0)
-    })
-    expect(screen.getByRole("button", { name: /request ride/i })).toBeEnabled()
+    expect(screen.getByRole("radio", { name: /Card/ })).toBeChecked()
   })
 
-  it("shows a saved card and allows changing it", async () => {
+  it("shows the saved card on the Card option without a setup form", async () => {
     const user = userEvent.setup()
     mocks.savedCard.mockReturnValue({ card: { brand: "visa", last4: "4242" } })
     render(<NewRidePage />)
@@ -190,11 +181,7 @@ describe("new ride payment method", () => {
 
     expect(screen.getAllByText("Visa •••• 4242").length).toBeGreaterThan(0)
     expect(screen.queryByTestId("card-setup-form")).toBeNull()
-
-    await user.click(screen.getByRole("button", { name: /change card/i }))
-
-    expect(screen.getByTestId("card-setup-form")).toBeTruthy()
-    expect(screen.getByRole("button", { name: /request ride/i })).toBeDisabled()
+    expect(screen.getByRole("button", { name: /request ride/i })).toBeEnabled()
   })
 
   it("keeps the Cash flow unchanged", async () => {

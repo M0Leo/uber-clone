@@ -21,6 +21,8 @@ import { ZodValidationPipe } from "../common/pipes/zod-validation.pipe";
 import {
   createPaymentSchema,
   type CreatePaymentInput,
+  verifySetupIntentSchema,
+  type VerifySetupIntentInput,
 } from "./dto/payment.schemas";
 import { PaymentsService } from "./payments.service";
 import {
@@ -74,6 +76,16 @@ export class PaymentsController {
     @CurrentUser() user: AuthUser
   ): Promise<SetupIntentResponse> {
     return this.stripeCardService.createSetupIntent(user.id, user.email);
+  }
+
+  @Post("setup-intent/verify")
+  @Roles("RIDER")
+  verifySetupIntent(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodValidationPipe(verifySetupIntentSchema))
+    dto: VerifySetupIntentInput
+  ): Promise<SavedCardResponse> {
+    return this.paymentsService.verifySetupIntent(user.id, dto.setupIntentId);
   }
 
   @Get("card")

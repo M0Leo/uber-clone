@@ -1768,12 +1768,54 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /payments/setup-intent/verify:
+    post:
+      tags:
+        - Payments
+      summary: Verify a completed card setup (P13)
+      description: |
+        Retrieves the SetupIntent from Stripe, checks that it succeeded and
+        belongs to the caller, then records the saved card through the same path
+        as the signed webhook. The browser is never trusted as the source of
+        card data.
+      operationId: verifyPaymentSetupIntent
+      x-endpoint-id: P13
+      x-implementation-status: implemented
+      x-required-role: RIDER
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifySetupIntentRequest'
+      responses:
+        '200':
+          description: Saved card summary after verification.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SavedCardResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          description: Stripe is not configured.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /payments/card:
     get:
       tags:
         - Payments
       summary: Get the rider's saved card (P12)
-      description: Returns the card brand and last4 recorded by the signed setup_intent.succeeded webhook, or null when no card is saved.
+      description: Returns the card brand and last4 recorded by the signed setup_intent.succeeded webhook or by P13, or null when no card is saved.
       operationId: getSavedCard
       x-endpoint-id: P12
       x-implementation-status: implemented
@@ -3967,6 +4009,17 @@ components:
           type: string
           description: Stripe publishable key returned from server configuration.
           example: pk_test_123
+
+    VerifySetupIntentRequest:
+      type: object
+      required:
+        - setupIntentId
+      properties:
+        setupIntentId:
+          type: string
+          minLength: 1
+          description: Stripe SetupIntent id returned by the Stripe-hosted card form.
+          example: seti_3abc123
 
     SavedCardResponse:
       type: object

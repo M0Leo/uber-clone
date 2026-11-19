@@ -15,6 +15,7 @@ import { readCommissionRate } from "../rides/pricing";
 import type {
   CreatePaymentResponse,
   PendingPaymentResponse,
+  SavedCardResponse,
 } from "./payments.types";
 import { STRIPE_CLIENT } from "./stripe.provider";
 import { StripeCardService } from "./stripe-card.service";
@@ -41,6 +42,13 @@ export class PaymentsService {
     private readonly stripeConnect: StripeConnectService,
     private readonly stripeCards: StripeCardService
   ) {}
+
+  async verifySetupIntent(
+    userId: string,
+    setupIntentId: string
+  ): Promise<SavedCardResponse> {
+    return this.stripeCards.verifySetupIntent(userId, setupIntentId);
+  }
 
   async createIntent(
     userId: string,

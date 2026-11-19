@@ -5,7 +5,7 @@ import { loadStripe } from "@stripe/stripe-js"
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
 
 import { Button } from "@/components/ui/button"
-import { useCreateSetupIntent } from "@/hooks/use-payments"
+import { useCreateSetupIntent, useVerifySetupIntent } from "@/hooks/use-payments"
 import type { SetupIntentResponse } from "@/lib/payment-types"
 
 interface SetupFieldsProps {
@@ -15,6 +15,7 @@ interface SetupFieldsProps {
 function SetupFields({ onSaved }: SetupFieldsProps) {
   const stripe = useStripe()
   const elements = useElements()
+  const verifySetupIntent = useVerifySetupIntent()
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -33,7 +34,7 @@ function SetupFields({ onSaved }: SetupFieldsProps) {
         elements,
         redirect: "if_required",
         confirmParams: {
-          return_url: `${window.location.origin}/rides/new?card=return`,
+          return_url: window.location.href,
         },
       })
 
@@ -42,7 +43,13 @@ function SetupFields({ onSaved }: SetupFieldsProps) {
         return
       }
 
-      if (result.setupIntent?.status === "succeeded") {
+      if (result.setupIntent?.status === "succeeded" && result.setupIntent.id) {
+        try {
+          await verifySetupIntent.mutateAsync(result.setupIntent.id)
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : "Unable to save your card.")
+          return
+        }
         onSaved()
         return
       }
@@ -59,7 +66,7 @@ function SetupFields({ onSaved }: SetupFieldsProps) {
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
       <Button
         type="submit"
-        disabled={!stripe || submitting}
+        disabled={!stripe || submitting || verifySetupIntent.isPending}
         className="h-11 w-full rounded-xl"
       >
         {submitting ? "Saving…" : "Save card"}

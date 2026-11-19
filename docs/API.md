@@ -1231,8 +1231,9 @@ type Rating = {
 | P3 | `POST` | `/payments` | `RIDER` | Create or reuse a Stripe PaymentIntent |
 | P7 | `POST` | `/payments/webhook` | Public | Verify and apply signed Stripe events |
 | P8 | `GET` | `/payments/pending` | `RIDER` | Find the rider's actionable Stripe payment |
-| P11 | `POST` | `/payments/setup-intent` | `RIDER` | Start Stripe-hosted card setup before requesting a ride |
+| P11 | `POST` | `/payments/setup-intent` | `RIDER` | Start Stripe-hosted card setup from Profile |
 | P12 | `GET` | `/payments/card` | `RIDER` | Read the rider's saved card summary |
+| P13 | `POST` | `/payments/setup-intent/verify` | `RIDER` | Verify a completed SetupIntent with Stripe and save the card |
 | P9 | `POST` | `/payments/payouts/account` | `DRIVER` | Create/reuse a Stripe Connect account and return an onboarding link |
 | P10 | `GET` | `/payments/payouts/status` | `DRIVER` | Read connected-account and payout readiness |
 | R16 | `POST` | `/rides/:rideId/arrive` | `DRIVER` | Mark arrival at pickup |
@@ -2420,8 +2421,9 @@ Return the caller's newest actionable Stripe payment (`PENDING`, `PROCESSING`,
 **Role:** `RIDER` · **Status:** Implemented
 
 Creates or reuses a Stripe Customer for the caller and returns a SetupIntent for
-the Stripe-hosted Payment Element. The SetupIntent uses `usage: "off_session"`
-and carries `metadata.userId`; the app never receives raw card details.
+the Stripe-hosted Payment Element in Profile. The SetupIntent uses
+`usage: "off_session"` and carries `metadata.userId`; the app never receives raw
+card details.
 
 **Response — `201 Created`**
 
@@ -2441,8 +2443,8 @@ and carries `metadata.userId`; the app never receives raw card details.
 
 **Role:** `RIDER` · **Status:** Implemented
 
-Returns the rider's saved card summary. The card is recorded only by the signed
-`setup_intent.succeeded` webhook.
+Returns the rider's saved card summary. The card is recorded by the signed
+`setup_intent.succeeded` webhook or by P13 after Stripe confirms the setup.
 
 **Response — `200 OK`**
 
@@ -2453,6 +2455,28 @@ Returns the rider's saved card summary. The card is recorded only by the signed
 ```
 
 `card` is `null` until a card has been saved.
+
+---
+
+#### P13 — `POST /payments/setup-intent/verify`
+
+**Role:** `RIDER` · **Status:** Implemented
+
+Verifies a completed SetupIntent directly with Stripe and records the saved
+card through the same path as the webhook. The SetupIntent must be `succeeded`,
+carry the caller's `metadata.userId`, and match the rider's Stripe Customer.
+The browser is never trusted as the source of card data.
+
+**Request**
+
+```json
+{ "setupIntentId": "seti_…" }
+```
+
+**Response — `200 OK`** — `SavedCardResponse`.
+
+**Errors:** `400` for a malformed request; `403 SETUP_INTENT_OWNER_MISMATCH`;
+`409 SETUP_INTENT_NOT_SUCCEEDED`; `500 STRIPE_NOT_CONFIGURED`.
 
 ---
 

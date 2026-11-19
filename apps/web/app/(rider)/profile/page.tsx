@@ -1,16 +1,22 @@
 "use client"
 
 import Link from "next/link"
+import { useRouter } from "next/navigation"
+import { useState } from "react"
 import { ArrowRight, CreditCard, Route, ShieldCheck } from "lucide-react"
 
+import { CardSetupForm } from "@/components/app/card-setup-form"
 import { LogoutButton } from "@/components/app/logout-button"
-import { usePendingPayment } from "@/hooks/use-payments"
+import { usePendingPayment, useSavedCard } from "@/hooks/use-payments"
 import { useAuthStore } from "@/stores/auth-store"
 import { formatMemberSince, initials } from "@/lib/format"
 
 export default function ProfilePage() {
+  const router = useRouter()
   const user = useAuthStore((state) => state.user)
   const pendingPayment = usePendingPayment().data?.payment
+  const savedCard = useSavedCard()
+  const [editingCard, setEditingCard] = useState(false)
 
   if (!user) {
     return null
@@ -18,6 +24,20 @@ export default function ProfilePage() {
 
   const firstName = user.fullName.split(/\s+/)[0]
   const roleLabel = user.role === "DRIVER" ? "Driver" : "Rider"
+  const savedCardDetails = savedCard.data?.card ?? null
+  const showCardForm = editingCard || savedCardDetails === null
+
+  function handleCardSaved(): void {
+    const next = new URLSearchParams(window.location.search).get("next")
+
+    if (next?.startsWith("/") && !next.startsWith("//")) {
+      router.push(next === "/rides/new" ? "/rides/new?card=saved" : next)
+      return
+    }
+
+    setEditingCard(false)
+    void savedCard.refetch()
+  }
 
   return (
     <div className="min-h-svh bg-background">
@@ -136,6 +156,42 @@ export default function ProfilePage() {
             />
           </section>
         </div>
+
+        <section className="mt-5 rounded-3xl border border-border bg-card p-7 sm:p-9">
+          <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="text-[10px] font-medium tracking-[0.2em] text-muted-foreground uppercase">
+                Payment method
+              </p>
+              <h2 className="mt-2 text-lg font-medium tracking-[-0.02em]">
+                Card for paid rides
+              </h2>
+              <p className="mt-1.5 max-w-md text-sm leading-relaxed text-muted-foreground">
+                Save your card securely with Stripe. We charge it after your ride
+                is completed.
+              </p>
+            </div>
+            {savedCardDetails && !editingCard && (
+              <button
+                type="button"
+                onClick={() => setEditingCard(true)}
+                className="inline-flex h-10 shrink-0 items-center justify-center rounded-xl border border-border bg-background px-4 text-sm font-medium transition-colors hover:bg-muted"
+              >
+                Replace card
+              </button>
+            )}
+          </div>
+
+          {showCardForm ? (
+            <div className="mt-5 max-w-md">
+              <CardSetupForm onSaved={handleCardSaved} />
+            </div>
+          ) : (
+            <p className="mt-4 text-sm font-medium">
+              {`${savedCardDetails.brand.charAt(0).toUpperCase()}${savedCardDetails.brand.slice(1)} •••• ${savedCardDetails.last4}`}
+            </p>
+          )}
+        </section>
 
         {pendingPayment && (
           <section className="mt-5 rounded-3xl border border-border bg-card p-7 sm:p-9">

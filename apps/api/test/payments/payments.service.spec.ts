@@ -101,6 +101,9 @@ function createService(
   };
   const cards = {
     getChargeCard: jest.fn().mockResolvedValue(null),
+    verifySetupIntent: jest
+      .fn()
+      .mockResolvedValue({ card: { brand: "visa", last4: "4242" } }),
   };
 
   const service = new PaymentsService(
@@ -412,5 +415,24 @@ describe("PaymentsService reads", () => {
       payment: null,
       ride: null,
     });
+  });
+});
+
+describe("PaymentsService.verifySetupIntent", () => {
+  it("records the saved card through the card service", async () => {
+    const { service, cards } = createService();
+    const verify = (
+      service as unknown as {
+        verifySetupIntent: (
+          userId: string,
+          setupIntentId: string,
+        ) => Promise<unknown>;
+      }
+    ).verifySetupIntent.bind(service);
+
+    await expect(verify("rider-1", "seti_1")).resolves.toEqual({
+      card: { brand: "visa", last4: "4242" },
+    });
+    expect(cards.verifySetupIntent).toHaveBeenCalledWith("rider-1", "seti_1");
   });
 });

@@ -8,6 +8,7 @@ import { CardSetupForm } from "./card-setup-form"
 const mocks = vi.hoisted(() => ({
   confirmSetup: vi.fn(),
   createSetupIntent: vi.fn(),
+  verifySetupIntent: vi.fn(),
   elementOptions: vi.fn(),
   loadStripe: vi.fn(),
 }))
@@ -15,6 +16,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/hooks/use-payments", () => ({
   useCreateSetupIntent: () => ({
     mutateAsync: mocks.createSetupIntent,
+    isPending: false,
+  }),
+  useVerifySetupIntent: () => ({
+    mutateAsync: mocks.verifySetupIntent,
     isPending: false,
   }),
 }))
@@ -54,6 +59,9 @@ describe("CardSetupForm", () => {
     mocks.confirmSetup.mockResolvedValue({
       setupIntent: { id: "seti_1", status: "succeeded" },
     })
+    mocks.verifySetupIntent.mockResolvedValue({
+      card: { brand: "visa", last4: "4242" },
+    })
   })
 
   it("loads a Stripe setup intent and renders only the Stripe-hosted element", async () => {
@@ -84,7 +92,7 @@ describe("CardSetupForm", () => {
         expect.objectContaining({
           redirect: "if_required",
           confirmParams: expect.objectContaining({
-            return_url: expect.stringContaining("/rides/new"),
+            return_url: window.location.href,
           }),
         })
       )
@@ -106,5 +114,28 @@ describe("CardSetupForm", () => {
 
     expect(await screen.findByText("Your card was declined.")).toBeTruthy()
     expect(onSaved).not.toHaveBeenCalled()
+  })
+
+  it("verifies the SetupIntent with the API before reporting success", async () => {
+    const user = userEvent.setup()
+    let resolveVerification: (value: unknown) => void = () => {}
+    mocks.verifySetupIntent.mockImplementation(
+      () => new Promise((resolve) => { resolveVerification = resolve })
+    )
+    render(<CardSetupForm onSaved={onSaved} />)
+
+    await screen.findByTestId("payment-element")
+    await user.click(screen.getByRole("button", { name: /save card/i }))
+
+    await waitFor(() => {
+      expect(mocks.verifySetupIntent).toHaveBeenCalledWith("seti_1")
+    })
+    expect(onSaved).not.toHaveBeenCalled()
+
+    resolveVerification({ card: { brand: "visa", last4: "4242" } })
+
+    await waitFor(() => {
+      expect(onSaved).toHaveBeenCalled()
+    })
   })
 })
