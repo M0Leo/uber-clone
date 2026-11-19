@@ -1,13 +1,25 @@
 import { ConfigService } from "@nestjs/config";
+import { Worker } from "bullmq";
 import { Prisma } from "../../src/generated/prisma/client";
-import { PaymentJobsProcessor } from "../../src/payments/payment-jobs.processor";
+import {
+  PaymentJobsProcessor,
+  POST_PAYMENT_QUEUE,
+} from "../../src/payments/payment-jobs.processor";
+
+const mockWorkerHandlers: Record<string, (...args: unknown[]) => void> = {};
+const mockWorkerClose = jest.fn();
 
 jest.mock("@nestjs/config", () => ({
   ConfigService: class ConfigService {},
 }));
 
 jest.mock("bullmq", () => ({
-  Worker: class Worker {},
+  Worker: jest.fn().mockImplementation(() => ({
+    on: jest.fn((event: string, handler: (...args: unknown[]) => void) => {
+      mockWorkerHandlers[event] = handler;
+    }),
+    close: mockWorkerClose,
+  })),
 }));
 
 jest.mock("../../src/prisma/prisma.service", () => ({
@@ -74,6 +86,44 @@ function createService(payment = paymentRow()) {
 }
 
 describe("PaymentJobsProcessor", () => {
+  it("starts a worker on the post-payment queue", async () => {
+    const { processor } = createService();
+
+    await processor.onModuleInit();
+
+    expect(Worker).toHaveBeenCalledWith(
+      POST_PAYMENT_QUEUE,
+      expect.any(Function),
+      expect.objectContaining({ connection: expect.any(Object) })
+    );
+    expect(mockWorkerHandlers.failed).toBeDefined();
+
+    await processor.onModuleDestroy();
+    expect(mockWorkerClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks a charge as failed from the worker's failed hook", async () => {
+    const { processor } = createService(paymentRow({ status: "PENDING" }));
+    const markChargeFailed = jest
+      .spyOn(processor, "markChargeFailed")
+      .mockResolvedValue();
+    await processor.onModuleInit();
+
+    mockWorkerHandlers.failed(
+      {
+        id: "job-1",
+        name: "payment.charge",
+        data: { paymentId: "payment-1", rideId: "ride-1" },
+      },
+      new Error("card_declined")
+    );
+
+    expect(markChargeFailed).toHaveBeenCalledWith(
+      "payment-1",
+      "card_declined"
+    );
+  });
+
   it("upserts driver earnings from the payment", async () => {
     const { processor, prisma } = createService();
 
