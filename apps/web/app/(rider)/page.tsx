@@ -12,7 +12,8 @@ import { RideMap } from "@/components/app/ride-map"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { useMapPlacePicker } from "@/hooks/use-map-place-picker"
-import { useRideRealtimeSync } from "@/hooks/use-realtime"
+import { usePaymentReturnNotice } from "@/hooks/use-payment-return"
+import { usePendingPayment } from "@/hooks/use-payments"
 import {
   useActiveRide,
   useNearbyDrivers,
@@ -20,17 +21,19 @@ import {
   useRiderDriverLocation,
 } from "@/hooks/use-rides"
 import { writeBookingDraft } from "@/lib/booking-draft"
+import { selectMapRoute } from "@/lib/map-route"
 import type { Place } from "@/lib/ride-types"
 import { useAuthStore } from "@/stores/auth-store"
 
 export default function HomePage() {
   const user = useAuthStore((state) => state.user)
   const router = useRouter()
-  useRideRealtimeSync()
   const [pickup, setPickup] = useState<Place | null>(null)
   const [dropoff, setDropoff] = useState<Place | null>(null)
   const activeRideQuery = useActiveRide()
   const activeRide = activeRideQuery.data?.ride ?? null
+  const pendingPaymentQuery = usePendingPayment()
+  const isPaymentReturn = usePaymentReturnNotice()
   const driverLocationQuery = useRiderDriverLocation(activeRide)
   const nearbyDriversQuery = useNearbyDrivers(activeRide)
   const showDriverLocation =
@@ -50,9 +53,11 @@ export default function HomePage() {
   const canChooseRide = pickup !== null && dropoff !== null && !isResolving
   const canPickOnMap =
     !activeRide && !activeRideQuery.isLoading && !activeRideQuery.isError
-  const mapRoute = mapEstimate.isFetching
-    ? null
-    : (mapEstimate.data?.route ?? null)
+  const mapRoute = selectMapRoute({
+    activeRoute: activeRide?.route,
+    estimateRoute: mapEstimate.data?.route,
+    isEstimateFetching: mapEstimate.isFetching,
+  })
 
   function handlePickupChange(place: Place | null): void {
     setPickup(place)
@@ -88,6 +93,20 @@ export default function HomePage() {
   }
 
   const firstName = user.fullName.trim().split(/\s+/)[0] || "there"
+  const paymentReturnPending =
+    pendingPaymentQuery.isLoading ||
+    pendingPaymentQuery.isFetching ||
+    Boolean(pendingPaymentQuery.data?.payment)
+  const paymentReturnTitle = pendingPaymentQuery.isError
+    ? "Couldn't check your payment"
+    : paymentReturnPending
+      ? "Confirming your payment"
+      : "Payment confirmed"
+  const paymentReturnMessage = pendingPaymentQuery.isError
+    ? "We'll keep checking in the background. If it stays unpaid, try again in a moment."
+    : paymentReturnPending
+      ? "We're checking the latest status with Stripe. This page will update when it's ready."
+      : "Your payment is confirmed. You're ready to book another ride."
 
   return (
     <div className="min-h-svh bg-background">
@@ -101,6 +120,21 @@ export default function HomePage() {
 
         <div className="grid gap-5 lg:grid-cols-[380px_minmax(0,1fr)] lg:grid-rows-[auto_auto]">
           <div className="order-1 lg:col-start-1 lg:row-start-1">
+            {isPaymentReturn && (
+              <Card
+                role="status"
+                aria-live="polite"
+                className="mb-3 rounded-2xl border-signal/30 bg-signal/5 p-4"
+              >
+                <h2 className="text-sm font-semibold tracking-[-0.02em]">
+                  {paymentReturnTitle}
+                </h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {paymentReturnMessage}
+                </p>
+              </Card>
+            )}
+
             {activeRideQuery.isLoading ? (
               <Card role="status" className="animate-pulse rounded-2xl p-6">
                 <span className="sr-only">Loading active ride</span>

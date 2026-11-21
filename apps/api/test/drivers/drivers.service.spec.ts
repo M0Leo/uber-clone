@@ -97,6 +97,7 @@ function createService() {
   const realtime = {
     emitOfferClosed: jest.fn(),
     emitDriverLocation: jest.fn(),
+    emitRideSearching: jest.fn(),
   };
   const dispatch = {
     resolveOffer: jest.fn().mockResolvedValue(true),
@@ -155,13 +156,14 @@ describe("DriversService", () => {
   });
 
   it("resolves a live offer and retries dispatch when a driver goes offline", async () => {
-    const { service, tx, locations, dispatch } = createService();
+    const { service, tx, locations, dispatch, realtime } = createService();
     tx.driver.findUnique.mockResolvedValue(
       driverRow({ status: "IDLE", isOnline: true, isAvailable: true }),
     );
     tx.rideOffer.findFirst.mockResolvedValue({
       id: "offer-1",
       rideId: "ride-1",
+      ride: { riderId: "rider-1", status: "REQUESTED", driverId: null },
     });
     tx.driver.update.mockResolvedValue(
       driverRow({ status: "OFFLINE", isOnline: false, isAvailable: false }),
@@ -174,6 +176,9 @@ describe("DriversService", () => {
       "offer-1",
       "DRIVER_OFFLINE",
     );
+    expect(realtime.emitRideSearching).toHaveBeenCalledWith("rider-1", {
+      rideId: "ride-1",
+    });
     expect(dispatch.dispatchRide).toHaveBeenCalledWith("ride-1");
   });
 

@@ -69,6 +69,8 @@ function createService() {
   const realtime = {
     emitRideOffer: jest.fn(),
     emitOfferClosed: jest.fn(),
+    emitRideSearching: jest.fn(),
+    emitRideUpdated: jest.fn(),
     emitRideNoDrivers: jest.fn(),
   };
   const service = new DispatchService(
@@ -236,7 +238,7 @@ describe("DispatchService", () => {
     expect(prisma.rideOffer.create).not.toHaveBeenCalled();
   });
 
-  it("resolves an expired offer and returns", async () => {
+  it("resolves an expired offer and notifies the rider that dispatch is continuing", async () => {
     const { service, prisma, realtime } = createService();
     prisma.ride.findUnique.mockResolvedValue(createRide());
     prisma.rideOffer.findFirst.mockResolvedValue({
@@ -254,6 +256,9 @@ describe("DispatchService", () => {
     expect(realtime.emitOfferClosed).toHaveBeenCalledWith("driver-1", {
       rideId: "ride-1",
       reason: "EXPIRED",
+    });
+    expect(realtime.emitRideSearching).toHaveBeenCalledWith("rider-1", {
+      rideId: "ride-1",
     });
     expect(prisma.rideOffer.create).not.toHaveBeenCalled();
   });
@@ -285,7 +290,7 @@ describe("DispatchService", () => {
     );
   });
 
-  it("defers each failed attempt without notifying the rider", async () => {
+  it("defers each failed attempt and notifies the rider to refetch ride state", async () => {
     const { service, prisma, realtime } = createService();
     prisma.ride.findUnique.mockResolvedValue(createRide());
 
@@ -299,6 +304,10 @@ describe("DispatchService", () => {
         data: { dispatchExhaustedAt: expect.any(Date) },
       }),
     );
+    expect(realtime.emitRideUpdated).toHaveBeenCalledWith("rider-1", null, {
+      rideId: "ride-1",
+      status: "REQUESTED",
+    });
     expect(realtime.emitRideNoDrivers).not.toHaveBeenCalled();
   });
 

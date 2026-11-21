@@ -61,6 +61,7 @@ function createService() {
     $executeRaw: jest.fn().mockResolvedValue(0),
     ride: {
       findFirst: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn(),
       update: jest.fn().mockResolvedValue({}),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -92,6 +93,7 @@ function createService() {
     ),
     ride: {
       findFirst: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn(),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
@@ -311,6 +313,7 @@ describe("RidesService", () => {
       driverId: null,
       dispatchExhaustedAt: new Date("2026-11-16T10:00:00.000Z"),
     };
+    prisma.ride.findMany.mockResolvedValue([]);
     prisma.ride.findFirst.mockResolvedValue(ride);
 
     const result = await service.getActiveRide({

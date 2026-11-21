@@ -40,25 +40,29 @@ function createScheduler() {
   const config = {
     get: jest.fn().mockReturnValue(undefined),
   };
+  const realtime = {
+    emitRideSearching: jest.fn(),
+  };
   const scheduler = new DispatchScheduler(
     prisma as never,
     locations as never,
     dispatch as never,
     config as never,
+    realtime as never,
   );
 
-  return { scheduler, prisma, locations, dispatch };
+  return { scheduler, prisma, locations, dispatch, realtime };
 }
 
 describe("DispatchScheduler", () => {
   it("expires an overdue offer and retries the ride", async () => {
-    const { scheduler, prisma, dispatch } = createScheduler();
+    const { scheduler, prisma, dispatch, realtime } = createScheduler();
     prisma.rideOffer.findMany
       .mockResolvedValueOnce([
         {
           id: "offer-1",
           rideId: "ride-1",
-          ride: { status: "REQUESTED", driverId: null },
+          ride: { riderId: "rider-1", status: "REQUESTED", driverId: null },
         },
       ])
       .mockResolvedValueOnce([]);
@@ -66,6 +70,9 @@ describe("DispatchScheduler", () => {
     await scheduler.sweepOnce();
 
     expect(dispatch.resolveOffer).toHaveBeenCalledWith("offer-1", "EXPIRED");
+    expect(realtime.emitRideSearching).toHaveBeenCalledWith("rider-1", {
+      rideId: "ride-1",
+    });
     expect(dispatch.dispatchRide).toHaveBeenCalledWith("ride-1");
   });
 
@@ -112,7 +119,8 @@ describe("DispatchScheduler", () => {
   });
 
   it("marks stale drivers offline, removes them from GEO, and retries their offer", async () => {
-    const { scheduler, prisma, locations, dispatch } = createScheduler();
+    const { scheduler, prisma, locations, dispatch, realtime } =
+      createScheduler();
     prisma.rideOffer.findMany
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
@@ -120,7 +128,7 @@ describe("DispatchScheduler", () => {
         {
           id: "offer-1",
           rideId: "ride-1",
-          ride: { status: "REQUESTED", driverId: null },
+          ride: { riderId: "rider-1", status: "REQUESTED", driverId: null },
         },
       ]);
     prisma.driver.findMany.mockResolvedValue([
@@ -148,6 +156,9 @@ describe("DispatchScheduler", () => {
       "offer-1",
       "DRIVER_OFFLINE",
     );
+    expect(realtime.emitRideSearching).toHaveBeenCalledWith("rider-1", {
+      rideId: "ride-1",
+    });
     expect(dispatch.dispatchRide).toHaveBeenCalledWith("ride-1");
   });
 

@@ -78,7 +78,11 @@ type RideRequestRow = {
   requestedAt: Date;
 };
 
-type PendingOffer = { id: string; rideId: string };
+type PendingOffer = {
+  id: string;
+  rideId: string;
+  ride: { riderId: string; status: RideStatus; driverId: string | null };
+};
 
 type UpdateStatusResult =
   | {
@@ -210,7 +214,11 @@ export class DriversService {
 
           const openOffer = await tx.rideOffer.findFirst({
             where: { driverId: driver.id, resolution: null },
-            select: { id: true, rideId: true },
+            select: {
+              id: true,
+              rideId: true,
+              ride: { select: { riderId: true, status: true, driverId: true } },
+            },
           });
 
           const updated = await tx.driver.update({
@@ -305,10 +313,21 @@ export class DriversService {
 
       if (result.openOffer) {
         const { openOffer } = result;
-        await this.bestEffort(
+        const resolved = await this.bestEffort(
           `Failed to resolve open offer ${openOffer.id} for driver ${result.updated.id}`,
           () => this.dispatch.resolveOffer(openOffer.id, "DRIVER_OFFLINE"),
         );
+
+        if (
+          resolved === true &&
+          openOffer.ride.status === "REQUESTED" &&
+          openOffer.ride.driverId === null
+        ) {
+          this.realtime.emitRideSearching(openOffer.ride.riderId, {
+            rideId: openOffer.rideId,
+          });
+        }
+
         await this.bestEffort(
           `Failed to dispatch ride ${openOffer.rideId} after driver ${result.updated.id} went offline`,
           () => this.dispatch.dispatchRide(openOffer.rideId),
@@ -712,18 +731,19 @@ export class DriversService {
     return this.getRatingsPage(driver.id, query);
   }
 
-  private async bestEffort(
+  private async bestEffort<T>(
     step: string,
-    run: () => Promise<unknown>,
-  ): Promise<void> {
+    run: () => Promise<T>,
+  ): Promise<T | undefined> {
     try {
-      await run();
+      return await run();
     } catch (error) {
       this.logger.error(
         `${step}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
+      return undefined;
     }
   }
 

@@ -56,7 +56,10 @@ export class DispatchService {
       }
 
       // The scheduler dispatches the next candidate on its next tick.
-      await this.resolveOffer(activeOffer.id, "EXPIRED");
+      const resolved = await this.resolveOffer(activeOffer.id, "EXPIRED");
+      if (resolved) {
+        this.realtime.emitRideSearching(ride.riderId, { rideId });
+      }
       return;
     }
 
@@ -69,7 +72,7 @@ export class DispatchService {
     );
 
     if (candidates.length === 0) {
-      await this.deferDispatch(ride.id);
+      await this.deferDispatch(ride.id, ride.riderId);
       return;
     }
 
@@ -101,7 +104,7 @@ export class DispatchService {
       .filter((driverId) => !blockedDriverIds.has(driverId));
 
     if (candidateIds.length === 0) {
-      await this.deferDispatch(ride.id);
+      await this.deferDispatch(ride.id, ride.riderId);
       return;
     }
 
@@ -216,7 +219,7 @@ export class DispatchService {
       return;
     }
 
-    await this.deferDispatch(ride.id);
+    await this.deferDispatch(ride.id, ride.riderId);
   }
 
   async resolveOffer(
@@ -250,11 +253,18 @@ export class DispatchService {
     return true;
   }
 
-  private async deferDispatch(rideId: string): Promise<void> {
-    await this.prisma.ride.updateMany({
+  private async deferDispatch(rideId: string, riderId?: string): Promise<void> {
+    const updated = await this.prisma.ride.updateMany({
       where: { id: rideId, status: "REQUESTED", driverId: null },
       data: { dispatchExhaustedAt: new Date() },
     });
+
+    if (updated.count > 0 && riderId) {
+      this.realtime.emitRideUpdated(riderId, null, {
+        rideId,
+        status: "REQUESTED",
+      });
+    }
   }
 }
 

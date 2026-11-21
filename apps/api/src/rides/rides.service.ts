@@ -193,10 +193,10 @@ export class RidesService {
       route,
     );
 
-    const ride = await this.prisma.$transaction(async (tx) => {
+    const { ride, expiredRides } = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))`;
 
-      await this.expireStaleRequests(tx, userId);
+      const expiredRides = await this.expireStaleRequests(tx, userId);
 
       const activeRide = await tx.ride.findFirst({
         where: {
@@ -214,7 +214,7 @@ export class RidesService {
         );
       }
 
-      return tx.ride.create({
+      const ride = await tx.ride.create({
         data: {
           riderId: userId,
           status: "REQUESTED",
@@ -237,7 +237,11 @@ export class RidesService {
         },
         include: driverRideInclude,
       });
+
+      return { ride, expiredRides };
     });
+
+    this.emitRideCancelled(expiredRides);
 
     void this.dispatch.dispatchRide(ride.id).catch((error) => {
       this.logger.error(`Initial dispatch failed for ride ${ride.id}`, error);
@@ -314,6 +318,12 @@ export class RidesService {
         reason: "FARE_CHANGED",
       });
     }
+
+    this.realtime.emitRideUpdated(result.ride.riderId, null, {
+      rideId,
+      status: "REQUESTED",
+    });
+    this.realtime.emitRideSearching(result.ride.riderId, { rideId });
 
     void this.dispatch.dispatchRide(rideId).catch((error) => {
       this.logger.error(
@@ -656,7 +666,7 @@ export class RidesService {
     const driver = await this.requireDriverId(this.prisma, userId);
     const offer = await this.prisma.rideOffer.findUnique({
       where: { rideId_driverId: { rideId, driverId: driver.id } },
-      select: { id: true, resolution: true },
+      select: { id: true, resolution: true, ride: { select: { riderId: true } } },
     });
 
     if (!offer) {
@@ -672,6 +682,8 @@ export class RidesService {
       return;
     }
 
+    this.realtime.emitRideSearching(offer.ride.riderId, { rideId });
+
     void this.dispatch.dispatchRide(rideId).catch((error) => {
       this.logger.error(`Dispatch after decline failed for ride ${rideId}`, error);
     });
@@ -685,6 +697,7 @@ export class RidesService {
         select: {
           id: true,
           driverId: true,
+          riderId: true,
           status: true,
           arrivedAt: true,
         },
@@ -720,6 +733,11 @@ export class RidesService {
       });
     });
 
+    this.realtime.emitRideUpdated(ride.riderId, ride.driverId, {
+      rideId,
+      status: "ACCEPTED",
+    });
+
     return mapRide(ride);
   }
 
@@ -731,6 +749,7 @@ export class RidesService {
         select: {
           id: true,
           driverId: true,
+          riderId: true,
           status: true,
           arrivedAt: true,
         },
@@ -778,6 +797,11 @@ export class RidesService {
         where: { id: rideId },
         include: driverRideInclude,
       });
+    });
+
+    this.realtime.emitRideUpdated(ride.riderId, ride.driverId, {
+      rideId,
+      status: "IN_PROGRESS",
     });
 
     return mapRide(ride);
@@ -998,7 +1022,8 @@ export class RidesService {
     let where: Prisma.RideWhereInput;
 
     if (user.role === "RIDER") {
-      await this.expireStaleRequests(this.prisma, user.id);
+      const expiredRides = await this.expireStaleRequests(this.prisma, user.id);
+      this.emitRideCancelled(expiredRides);
       const completedSince = new Date(Date.now() - COMPLETED_RIDE_VISIBLE_MS);
       where = {
         riderId: user.id,
@@ -1368,22 +1393,45 @@ export class RidesService {
   private async expireStaleRequests(
     client: RideClient,
     riderId?: string,
-  ): Promise<void> {
+  ): Promise<Array<{ id: string; riderId: string }>> {
     const ttlSeconds = this.readRequestTtlSeconds();
     const cutoff = new Date(Date.now() - ttlSeconds * 1000);
+    const where = {
+      status: "REQUESTED" as const,
+      requestedAt: { lt: cutoff },
+      ...(riderId ? { riderId } : {}),
+    };
+
+    const staleRides = await client.ride.findMany({
+      where,
+      select: { id: true, riderId: true },
+    });
+
+    if (staleRides.length === 0) {
+      return [];
+    }
 
     await client.ride.updateMany({
-      where: {
-        status: "REQUESTED",
-        requestedAt: { lt: cutoff },
-        ...(riderId ? { riderId } : {}),
-      },
+      where: { id: { in: staleRides.map((ride) => ride.id) } },
       data: {
         status: "CANCELLED",
         cancelledAt: new Date(),
         cancellationReason: "NO_DRIVER_FOUND",
       },
     });
+
+    return staleRides;
+  }
+
+  private emitRideCancelled(
+    rides: Array<{ id: string; riderId: string }>,
+  ): void {
+    for (const ride of rides) {
+      this.realtime.emitRideUpdated(ride.riderId, null, {
+        rideId: ride.id,
+        status: "CANCELLED",
+      });
+    }
   }
 
   private readRequestTtlSeconds(): number {

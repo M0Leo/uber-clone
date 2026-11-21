@@ -6,6 +6,7 @@ import {
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { PrismaService } from "../prisma/prisma.service";
+import { RealtimeGateway } from "../realtime/realtime.gateway";
 import {
   DISPATCH_RETRY_MS,
   DISPATCH_TICK_MS,
@@ -41,6 +42,7 @@ export class DispatchScheduler implements OnModuleInit, OnModuleDestroy {
     private readonly locations: DriverLocationService,
     private readonly dispatch: DispatchService,
     private readonly config: ConfigService,
+    private readonly realtime: RealtimeGateway,
   ) {
     this.rideRequestTtlMs = this.readRideRequestTtlMs();
   }
@@ -108,7 +110,7 @@ export class DispatchScheduler implements OnModuleInit, OnModuleDestroy {
       select: {
         id: true,
         rideId: true,
-        ride: { select: { status: true, driverId: true } },
+        ride: { select: { riderId: true, status: true, driverId: true } },
       },
     });
 
@@ -121,6 +123,9 @@ export class DispatchScheduler implements OnModuleInit, OnModuleDestroy {
           offer.ride.status === "REQUESTED" &&
           offer.ride.driverId === null
         ) {
+          this.realtime.emitRideSearching(offer.ride.riderId, {
+            rideId: offer.rideId,
+          });
           await this.dispatch.dispatchRide(offer.rideId);
         }
       } catch (error) {
@@ -299,7 +304,7 @@ export class DispatchScheduler implements OnModuleInit, OnModuleDestroy {
       select: {
         id: true,
         rideId: true,
-        ride: { select: { status: true, driverId: true } },
+        ride: { select: { riderId: true, status: true, driverId: true } },
       },
     });
 
@@ -315,6 +320,9 @@ export class DispatchScheduler implements OnModuleInit, OnModuleDestroy {
           offer.ride.status === "REQUESTED" &&
           offer.ride.driverId === null
         ) {
+          this.realtime.emitRideSearching(offer.ride.riderId, {
+            rideId: offer.rideId,
+          });
           await this.dispatch.dispatchRide(offer.rideId);
         }
       } catch (error) {
