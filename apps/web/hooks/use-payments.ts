@@ -8,6 +8,22 @@ import { useAuthStore } from "@/stores/auth-store"
 
 export { paymentKeys } from "@/lib/payment-types"
 
+export function usePendingPayment() {
+  const token = useAuthStore((state) => state.accessToken)
+
+  return useQuery({
+    queryKey: paymentKeys.pending(),
+    queryFn: () => {
+      if (!token) {
+        throw new Error("Not authenticated")
+      }
+
+      return paymentsApi.pending(token)
+    },
+    enabled: Boolean(token),
+  })
+}
+
 export function useSavedCard() {
   const token = useAuthStore((state) => state.accessToken)
 

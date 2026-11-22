@@ -50,6 +50,7 @@ export function PayoutSetupCard() {
 
     try {
       const { url } = await createAccount.mutateAsync()
+      console.log(url);
       window.location.assign(url)
     } catch {
       setError("Couldn't open Stripe onboarding. Please try again.")

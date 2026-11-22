@@ -54,7 +54,7 @@ export class DriverBot {
     });
 
     this.socket.on(EVENT_OFFER, (offer) => {
-      void this.handleOffer(offer);
+      //void this.handleOffer(offer);
     });
 
     await this.updateLocation();

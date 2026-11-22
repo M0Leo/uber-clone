@@ -11,7 +11,6 @@ import { mapPayment, mapRide } from "../drivers/driver.mapper";
 import type { Payment, Ride } from "../drivers/drivers.types";
 import type { PaymentStatus as PrismaPaymentStatus } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
-import { readCommissionRate } from "../rides/pricing";
 import type {
   PendingPaymentResponse,
   SavedCardResponse,
