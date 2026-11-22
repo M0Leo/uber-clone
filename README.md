@@ -1,49 +1,323 @@
-# turbo-nest-next
+# Uber Clone
 
-Turborepo (npm workspaces) with a NestJS API, a Next.js app, and a shared TypeScript package.
+A full-stack ride-hailing monorepo built with NestJS, Next.js, PostgreSQL, Redis, and Socket.IO. The project supports rider and driver flows, realtime ride updates, dispatch matching, and Stripe-based payment flows.
 
+## Overview
+
+This project simulates the core experience of a ride-hailing platform:
+
+- **Riders** can register, request rides, see ride status updates, and handle payment-related actions.
+- **Drivers** can onboard, go online, share location/heartbeat, receive offers, accept or decline rides, and complete trips.
+- **The backend** coordinates dispatch, stores authoritative state in Postgres, uses Redis for fast geo lookup/realtime infrastructure, and emits Socket.IO events for live UI updates.
+
+## Main Features
+
+### Rider
+- Authentication and rider profile
+- Pickup/dropoff selection and ride estimate/request
+- Active ride tracking
+- Realtime ride status updates
+- Payment method/setup and payment status handling
+- Ride history/rating flows (as implemented in the app)
+
+### Driver
+- Driver profile and vehicle onboarding
+- Online/offline/availability presence
+- Location updates and heartbeat
+- Realtime offer delivery
+- Accept/decline ride offers
+- Active ride progression and payout-related flows
+
+### Platform / Backend
+- Dispatch matching with Redis GEO + Postgres eligibility checks
+- Offer expiry, retry, and stale-driver reconciliation
+- Socket.IO realtime namespace with room-based events
+- Stripe integration for payment/setup/webhook flows
+- Structured HTTP request logging with request IDs
+
+## Tech Stack
+
+| Area | Technology |
+|---|---|
+| Frontend | Next.js 16, React 19, TypeScript, Tailwind CSS, TanStack Query, Zustand, MapLibre GL, Stripe.js |
+| Backend | NestJS 11, TypeScript, Prisma, Passport/JWT, Socket.IO, Stripe SDK |
+| Shared | `@repo/shared` workspace package for shared types/contracts/constants |
+| Database | PostgreSQL (PostGIS-enabled Docker image used locally) |
+| Cache / Realtime infra | Redis 7, Redis GEO, `@socket.io/redis-adapter` |
+| Jobs / Queues | BullMQ (present in API dependencies) |
+| Validation | Zod |
+| Testing | Jest (API), Vitest + Testing Library (web) |
+| Monorepo | Turborepo + npm workspaces |
+
+## Repository Structure
+
+```text
+.
+├── apps/
+│   ├── api/                  # NestJS backend
+│   │   ├── prisma/           # Prisma schema and migrations
+│   │   ├── src/              # API modules (auth, rides, dispatch, payments, realtime, etc.)
+│   │   └── test/             # Jest tests
+│   └── web/                  # Next.js frontend
+│       ├── app/              # App Router pages/layouts
+│       ├── components/       # UI and feature components
+│       ├── hooks/            # React Query/realtime/hooks
+│       └── lib/              # API clients, types, utilities
+├── packages/
+│   └── shared/               # Shared types/constants/contracts
+├── docs/
+│   ├── API.md                # Detailed API and domain documentation
+│   └── openapi.yml           # OpenAPI specification
+├── docker-compose.yml        # Local Postgres + Redis
+├── turbo.json                # Turborepo pipeline
+└── README.md
 ```
-apps/
-  api/            NestJS  → http://localhost:4000
-  web/            Next.js → http://localhost:3000
-packages/
-  shared/         @repo/shared – types & constants used by both apps
-tsconfig.base.json  shared compiler options
-turbo.json          task pipeline
+
+## System Architecture
+
+```mermaid
+flowchart LR
+  Rider[Rider web app]
+  Driver[Driver web app]
+  API[NestJS API]
+  DB[(Postgres)]
+  Redis[(Redis)]
+  Stripe[Stripe]
+
+  Rider <-->|HTTP / REST| API
+  Driver <-->|HTTP / REST| API
+  Rider <-->|Socket.IO /realtime| API
+  Driver <-->|Socket.IO /realtime| API
+
+  API <--> DB
+  API <--> Redis
+  API <--> Stripe
 ```
 
-## Getting started
+### Architecture notes
 
-### Prerequisites
+- **HTTP/REST** is used for normal commands and queries: auth, ride requests, driver actions, payments, etc.
+- **Postgres** is the source of truth for users, drivers, vehicles, rides, offers, payments, ratings, and related records.
+- **Redis** is used for fast driver proximity lookup (`GEOSEARCH`) and Socket.IO adapter/pub-sub support.
+- **Socket.IO** provides realtime updates. Clients still treat REST/DB state as authoritative and refetch when needed.
+- **Stripe** is used for payment setup/intents/webhook-driven payment processing flows.
 
-- Node.js 20+ and npm
-- Docker with the Compose plugin
-- A PostGIS-enabled PostgreSQL database and Redis
+## Ride Dispatch Flow
 
-### Local setup
+```mermaid
+flowchart TD
+  A[Rider requests a ride] --> B[API creates a REQUESTED ride]
+  B --> C[Dispatch finds nearby drivers in Redis GEO]
+  C --> D[API filters eligible drivers in Postgres]
+  D --> E[Send an offer to one driver via Socket.IO]
+  E --> F{Driver responds?}
+  F -->|Accept| G[Ride becomes ACCEPTED]
+  F -->|Reject / timeout| H[Try next eligible driver]
+  H --> E
+  G --> I[Driver arrives and starts ride]
+  I --> J[Ride becomes IN_PROGRESS]
+  J --> K[Ride becomes COMPLETED]
+  K --> L[Payment is processed / recorded]
+  L --> M[Rider and driver see final status]
+```
+
+### Dispatch behavior (high level)
+
+The dispatch module lives in `apps/api/src/dispatch`.
+
+- **Driver location index:** `DriverLocationService` stores driver coordinates in Redis GEO key `drivers:locations`.
+- **Candidate search:** dispatch queries nearby drivers within **3 km** (`DISPATCH_RADIUS_KM`), up to **25** candidates.
+- **Eligibility checks:** candidates are filtered in Postgres by driver status/availability, fresh heartbeat, approved vehicle, no live offer, and no conflicting active ride.
+- **One offer at a time:** offers last **15 seconds** (`OFFER_TTL_MS`). Reject/timeout/offline/fare-change paths resolve the offer and move to the next eligible driver.
+- **Retries/recovery:** if no driver is currently eligible, dispatch is deferred and retried. The scheduler runs every **1s**, expires overdue offers, recovers interrupted dispatch, and periodically reconciles stale drivers.
+- **Reoffer rules:** drivers can be re-offered after cooldown, or sooner when fare changes make them eligible again.
+
+Key constants are defined in `apps/api/src/dispatch/dispatch.constants.ts`.
+
+## Realtime
+
+Realtime is implemented with Socket.IO in `apps/api/src/realtime`.
+
+- **Namespace:** `/realtime`
+- **Auth:** socket handshake uses `auth.token` or `Authorization: Bearer <accessToken>`
+- **Rooms:** clients are joined to user/driver-specific rooms (e.g. rider/driver rooms) so events can be targeted
+- **Adapter:** Redis adapter enables cross-instance room delivery
+
+Typical events include:
+
+| Event | Purpose |
+|---|---|
+| `ride:offer` | Send a ride offer to a driver |
+| `offer:closed` | Tell driver an offer is no longer active |
+| `ride:searching` | Signal rider-side searching/dispatch state changes |
+| `ride:updated` | Notify rider/driver that ride state changed |
+| `payment:updated` | Notify client that payment state changed |
+
+The frontend uses realtime hooks/providers to invalidate/refetch relevant queries and keep screens up to date.
+
+## Core Data Model
+
+```mermaid
+erDiagram
+  USER ||--o| DRIVER : "can be"
+  USER ||--o{ RIDE : "requests as rider"
+  DRIVER ||--o| VEHICLE : "has"
+  DRIVER ||--o{ RIDE : "drives"
+  DRIVER ||--o{ RIDE_OFFER : "receives"
+  RIDE ||--o{ RIDE_OFFER : "creates"
+  RIDE ||--o{ PAYMENT : "has"
+  USER ||--o{ PAYMENT : "pays"
+  DRIVER ||--o{ PAYMENT : "earns from"
+  RIDE ||--o{ RATINGS : "gets"
+  USER ||--o{ RATINGS : "gives"
+  DRIVER ||--o{ RATINGS : "receives"
+
+  USER {
+    uuid id
+    string fullName
+    string email
+    string role
+  }
+
+  DRIVER {
+    uuid id
+    uuid userId
+    string status
+    boolean isOnline
+    decimal currentLatitude
+    decimal currentLongitude
+  }
+
+  VEHICLE {
+    uuid id
+    uuid driverId
+    string make
+    string model
+    string plateNumber
+    string approvalStatus
+  }
+
+  RIDE {
+    uuid id
+    uuid riderId
+    uuid driverId
+    string status
+    string paymentMethod
+    decimal pickupLatitude
+    decimal pickupLongitude
+    decimal dropoffLatitude
+    decimal dropoffLongitude
+    decimal estimatedFare
+  }
+
+  RIDE_OFFER {
+    uuid id
+    uuid rideId
+    uuid driverId
+    decimal fareAtOffer
+    datetime expiresAt
+    string resolution
+  }
+
+  PAYMENT {
+    uuid id
+    uuid rideId
+    uuid riderId
+    uuid driverId
+    decimal amount
+    string status
+    string method
+  }
+
+  RATINGS {
+    uuid id
+    uuid rideId
+    uuid riderId
+    uuid driverId
+    decimal rating
+  }
+```
+
+> This ERD is a simplified view for documentation. The Prisma schema also includes supporting tables such as outbox events, Stripe events, receipts, earnings, and notifications.
+
+## Backend Modules
+
+The NestJS API is organized by domain modules under `apps/api/src`:
+
+- **`auth`** — registration/login, JWT auth, guards/decorators, current user/roles.
+- **`users`** — user profile/data access.
+- **`drivers`** — driver profile, status, location, heartbeat, vehicle/onboarding related behavior.
+- **`vehicles`** — vehicle management.
+- **`rides`** — ride request lifecycle, estimates/pricing, status transitions, rider/driver ride actions.
+- **`dispatch`** — nearby driver matching, offers, retries, scheduler reconciliation.
+- **`realtime`** — Socket.IO gateway, auth, room emits.
+- **`payments`** — Stripe setup/payment flows, webhooks, payout-related endpoints/services.
+- **`prisma`** — Prisma service/module.
+- **`redis`** — Redis client/service.
+- **`common`** — shared guards/pipes/logger/utilities.
+- **`dev`** — dev-only endpoints/helpers (non-production).
+
+## Logging and Observability
+
+The API includes basic structured HTTP logging:
+
+- Request ID is taken from `x-request-id` or generated.
+- Request ID is returned in the `x-request-id` response header.
+- HTTP requests are logged with time, request ID, method, path, status, duration, IP, and user-agent.
+- Logging is built on Nest’s built-in logger/`ConsoleLogger` with JSON-friendly structured output.
+- Request/response bodies are not logged by this middleware.
+
+Implementation lives in `apps/api/src/common/logger`.
+
+## Getting Started
+
+### Option A: Run with Docker (full stack)
+
+This is the easiest way to run the whole app.
+
+#### Prerequisites
+
+- Docker with Docker Compose
+
+#### Run
+
+```bash
+docker compose up --build
+```
+
+This starts:
+- **Postgres** on `localhost:5432`
+- **Redis** on `localhost:6379`
+- **API** on `localhost:4000`
+- **Web** on `localhost:3000`
+
+The API container runs Prisma migrations on startup before launching the server.
+
+> The default compose file includes local development environment values. For real Stripe/payment flows, set the Stripe-related environment variables in `docker-compose.yml` or through your own compose override/env setup.
+
+### Option B: Run locally (Node.js dev mode)
+
+#### Prerequisites
+
+- Node.js 20+
+- npm
+- Docker with Docker Compose
+
+#### 1. Install dependencies
+
+```bash
+npm install
+```
+
+#### 2. Configure environment
+
+Copy the API env example and fill required values:
 
 ```bash
 cp apps/api/.env.example apps/api/.env
-npm install
-docker compose up -d
-
-# PostGIS 16-3.4 + Redis 7 from docker-compose.yml
-npx prisma migrate deploy --schema apps/api/prisma/schema.prisma
-npm run dev        # builds shared, then runs shared (watch) + api + web
 ```
 
-`docker compose up -d` maps Postgres to host port `5432`. If another Postgres
-already uses that port, change the compose port mapping and update
-`DATABASE_URL` to match.
-
-The simplify-dispatch migration removes the `City`/service-area tables and
-`cityId` columns, and adds `Driver.lastHeartbeatAt`. Any valid pickup
-coordinate is accepted; dispatch uses Postgres for driver state and one global
-Redis GEO set for the 3 km search.
-
-### Required environment
-
-Copy [`apps/api/.env.example`](apps/api/.env.example) and set at least:
+Typical local variables include:
 
 ```dotenv
 DATABASE_URL="postgresql://postgres:postgres@localhost:5432/uber_clone?schema=public"
@@ -51,7 +325,6 @@ REDIS_URL="redis://localhost:6379"
 
 JWT_SECRET="replace-with-a-long-random-secret"
 JWT_REFRESH_SECRET="replace-with-a-different-long-random-secret"
-
 JWT_ACCESS_EXPIRES_IN="15m"
 JWT_REFRESH_EXPIRES_IN="7d"
 JWT_REFRESH_COOKIE_MAX_AGE_MS="604800000"
@@ -60,278 +333,66 @@ WEB_ORIGIN="http://localhost:3000"
 NODE_ENV="development"
 ```
 
-The API also reads the pricing, routing, and `RIDE_REQUEST_TTL_SECONDS`
-overrides documented in [`docs/API.md`](docs/API.md#configuration). Dispatch
-radius, offer TTL, heartbeat freshness/interval, and scheduler tick are code
-constants in
-[`apps/api/src/dispatch/dispatch.constants.ts`](apps/api/src/dispatch/dispatch.constants.ts).
+Depending on the features you use, you may also need Stripe/routing/pricing-related environment variables. Check `apps/api/.env.example` and `docs/API.md`.
 
-### Build and test
+#### 3. Start infrastructure
 
 ```bash
-npm run build
-npm run typecheck
+docker compose up -d postgres redis
+```
+
+#### 4. Run migrations
+
+```bash
+npx prisma migrate deploy --config apps/api/prisma7.config.ts
+```
+
+#### 5. Start the app
+
+```bash
+npm run dev
+```
+
+Default local URLs:
+- Web: http://localhost:3000
+- API: http://localhost:4000
+
+## Development Commands
+
+From the repo root:
+
+```bash
+npm run dev          # Run workspaces in dev mode via Turbo
+npm run build        # Build all workspaces
+npm run lint         # Lint workspaces
+npm run typecheck    # Typecheck workspaces
+npm run test         # Run tests across workspaces
+npm run clean        # Clean build artifacts
+```
+
+Targeted commands:
+
+```bash
 npm run test -w api
 npm run test -w web
+npm run typecheck -w api
+npm run typecheck -w web
 ```
 
-## Dispatch model
+## Testing Notes
 
-Dispatch is not city-scoped. Any valid pickup coordinate is accepted; the only
-geographic rule is a **3 km** search around the pickup.
+- **API tests:** Jest (`apps/api/test`)
+- **Web tests:** Vitest + Testing Library (`apps/web/**/*.test.*`)
+- Some realtime/dispatch flows are covered by targeted unit/integration-style tests; runtime/manual smoke testing is still useful for full Socket.IO + Redis + DB behavior.
 
-- Postgres is the source of truth for driver status, heartbeat, rides, offers,
-  acceptance, and expiry.
-- Redis stores one global GEO set, `drivers:locations`, used for the 3 km
-  `GEOSEARCH`. It also backs the Socket.IO adapter.
-- A driver is available when `status = IDLE`, the vehicle is `APPROVED`,
-  `lastHeartbeatAt` is fresh, and the driver has no live offer.
-- Live offers are enforced by partial unique indexes: one active offer per
-  ride, one per driver, and one active ride per driver.
-- Drivers with any prior offer for the ride are excluded. Unrated drivers are
-  eligible; vehicle-type filtering is not implemented.
+## Additional Documentation
 
-## Driver status and heartbeat
+- [docs/API.md](docs/API.md) — detailed API/domain documentation
+- [docs/openapi.yml](docs/openapi.yml) — OpenAPI 3.0 spec
+- [apps/api/prisma/schema.prisma](apps/api/prisma/schema.prisma) — source-of-truth data model
 
-Persisted `Driver.status` is `OFFLINE | IDLE | BUSY`. There is no `OFFERED`
-status: a driver stays `IDLE` while holding a 15-second offer, and becomes
-`BUSY` only on accept.
+## Notes
 
-| Status | Persisted | In Redis GEO | Eligible for dispatch |
-| --- | --- | --- | --- |
-| `OFFLINE` | Yes | No | No |
-| `IDLE` | Yes | Yes | Yes, within 3 km and without a live offer |
-| `BUSY` | Yes | No | No |
-
-Redis keys:
-
-| Key | TTL | Purpose |
-| --- | --- | --- |
-| `drivers:locations` | none | Global driver GEO set for 3 km search |
-| Socket.IO adapter keys | managed by Socket.IO | Cross-instance realtime rooms |
-
-Drivers send `POST /drivers/me/heartbeat` every **10 seconds**. The scheduler
-marks a non-busy driver offline when `lastHeartbeatAt` is older than **30
-seconds**. `PUT /drivers/me/location` refreshes coordinates, the heartbeat, and
-the GEO entry; it is not a substitute for the heartbeat.
-
-The dispatcher offers **one driver at a time** for 15 seconds:
-
-1. `POST /rides` creates the ride and starts dispatch.
-2. Dispatch reads the nearest candidates from `drivers:locations` and filters
-   them in Postgres.
-3. It inserts a `RideOffer` for the first eligible driver and emits
-   `ride:offer`. A P2002 unique-offer race advances to the next candidate.
-4. Accept, reject, expiry, fare change, cancellation, or going offline resolves
-   the offer. Reject/timeout advances to the next candidate.
-5. If no eligible driver is online, dispatch is deferred for 5 seconds and
-   retried automatically. Drivers who declined or timed out can be re-offered
-   after a 60-second cooldown, or immediately when the rider raises the fare.
-6. The scheduler runs about once per second, expires offers, retries deferred
-   `REQUESTED` rides, and reconciles driver status/heartbeat with the GEO index
-   every 10 ticks.
-
-Postgres is authoritative. Accept uses one transaction that conditionally
-reserves the driver, ride, and offer. Partial unique indexes enforce one active
-offer per ride, one active offer per driver, and one active ride per driver.
-
-The former `POST /rides/:rideId/offer` route has been removed and returns 404.
-Use `GET /drivers/me/offer`, the `ride:offer` event, and
-`POST /rides/:rideId/decline`.
-
-## Realtime
-
-Socket.IO namespace: `/realtime` on the API host. Authenticate with
-`auth.token` or `Authorization: Bearer <accessToken>` in the handshake. Sockets
-automatically join `rider:<userId>` and `driver:<driverId>`; the Redis adapter
-makes rooms work across API instances.
-
-| Event | Room | Purpose |
-| --- | --- | --- |
-| `ride:offer` | driver | A 15-second offer payload |
-| `offer:closed` | driver | Rejection, expiry, fare change, cancellation, or offline |
-| `ride:searching` | rider | R19 force-search started (initial dispatch emits no event) |
-| `ride:updated` | rider + assigned driver | Ride status changed |
-
-REST remains authoritative. `GET /rides/active` exposes `dispatchState`
-(`SEARCHING` or `null`); a `REQUESTED` ride stays `SEARCHING` while it waits for
-a driver, including between automatic retries. After 60 seconds the rider is
-offered **Raise fare**, **Keep searching**, or **Decline ride**.
-`GET /drivers/me/offer` recovers missed offers, and R17/R18 remain polling
-fallbacks. See [`docs/API.md`](docs/API.md#realtime-contract) for payloads and
-exact semantics.
-
-## Movement-free smoke test
-
-This runbook exercises dispatch without moving a car. It uses the dev-only
-controls (`PUT /dev/drivers/:driverId/location` and
-`POST /dev/drivers/:driverId/presence`) plus the normal location/heartbeat APIs.
-The dev routes return `404` when `NODE_ENV=production`.
-
-Use `curl` with `jq`, or the web UI plus an HTTP client. The commands below use:
-
-```bash
-export API=http://localhost:4000
-export CT='content-type: application/json'
-```
-
-### 1. Create a rider and two drivers
-
-Register a rider and two drivers (`role: "DRIVER"`). For each driver:
-
-```bash
-# as the driver
-curl -s -X POST "$API/drivers" -H "$CT" \
-  -H "Authorization: Bearer $DRIVER_TOKEN" \
-  -d '{"licenseNumber":"TEST-001"}'
-
-curl -s -X POST "$API/drivers/me/vehicle" -H "$CT" \
-  -H "Authorization: Bearer $DRIVER_TOKEN" \
-  -d '{"make":"Toyota","model":"Corolla","color":"White","plateNumber":"TST-001"}'
-
-# approve only for local testing
-curl -s -X POST "$API/drivers/me/vehicle/dev-approve" \
-  -H "Authorization: Bearer $DRIVER_TOKEN"
-```
-
-Save each driver's `Driver.id` from the profile response (`.id`).
-
-### 2. Put both drivers near a pickup
-
-Any valid coordinate is accepted. Put both drivers near the pickup point, for
-example `30.499, 31.299` and `30.501, 31.301`.
-
-```bash
-curl -s -X PUT "$API/dev/drivers/$DRIVER1_ID/location" -H "$CT" \
-  -d '{"latitude":30.499,"longitude":31.299}'
-
-curl -s -X POST "$API/dev/drivers/$DRIVER1_ID/presence" -H "$CT" \
-  -d '{"status":"IDLE"}'
-```
-
-Repeat for driver 2 at a different nearby point, for example
-`30.501, 31.301`. The location response contains no city; the status
-response contains only `driverId` and `status`.
-
-Start heartbeats in two terminals (or a loop) because dev presence uses the
-normal 30-second freshness threshold:
-
-```bash
-while sleep 10; do
-  curl -s -X POST "$API/drivers/me/heartbeat" \
-    -H "Authorization: Bearer $DRIVER1_TOKEN" >/dev/null
-done
-```
-
-Run the same loop for driver 2. `GET /drivers/me/offer` should return
-`{ "offer": null }` until a ride is created.
-
-### 3. Create a ride and confirm sequential offers
-
-As the rider:
-
-```bash
-curl -s -X POST "$API/rides" -H "$CT" \
-  -H "Authorization: Bearer $RIDER_TOKEN" \
-  -d '{
-    "pickup":{"latitude":30.5000,"longitude":31.3000,"address":"Cairo pickup"},
-    "dropoff":{"latitude":30.5200,"longitude":31.3200,"address":"Cairo dropoff"},
-    "paymentMethod":"CASH"
-  }'
-```
-
-Within about a second, only the nearest driver should receive `ride:offer`.
-Poll the other driver:
-
-```bash
-curl -s "$API/drivers/me/offer" \
-  -H "Authorization: Bearer $DRIVER2_TOKEN"
-# { "offer": null } while driver 1 holds the offer
-```
-
-Have driver 1 decline:
-
-```bash
-curl -s -X POST "$API/rides/$RIDE_ID/decline" -H "$CT" \
-  -H "Authorization: Bearer $DRIVER1_TOKEN" \
-  -d '{"reason":"REJECTED"}'
-```
-
-Driver 2 should receive the next offer within roughly one scheduler tick. Poll
-`GET /drivers/me/offer` as driver 2 to get `fare`/`expectedFare`.
-
-### 4. Two-tab acceptance race
-
-Open the same offer in two tabs for the **same driver**. Copy the current
-`fare` into both tabs and POST:
-
-```bash
-curl -s -X POST "$API/rides/$RIDE_ID/accept" -H "$CT" \
-  -H "Authorization: Bearer $DRIVER2_TOKEN" \
-  -d '{"expectedFare":96}'
-```
-
-Exactly one accept succeeds. The other returns a conflict
-(`RIDE_NOT_AVAILABLE`, `RIDE_OFFER_UNAVAILABLE`, or `DRIVER_NOT_AVAILABLE`).
-Then confirm:
-
-```bash
-curl -s "$API/rides/active" -H "Authorization: Bearer $RIDER_TOKEN"
-```
-
-The ride is `ACCEPTED` once, `dispatchState` is `null`, the winning driver is
-`BUSY`, and no second active assignment exists.
-
-### 5. Continuous search path
-
-Take both drivers offline with the dev control, or stop their heartbeats:
-
-```bash
-curl -s -X POST "$API/dev/drivers/$DRIVER1_ID/presence" -H "$CT" \
-  -d '{"status":"OFFLINE"}'
-```
-
-Create a new rider request. `GET /rides/active` keeps returning
-`dispatchState: "SEARCHING"`; no `ride:no-drivers` event is emitted. Bring a
-driver back online (or refresh their location/heartbeat) and the next scheduler
-tick offers the ride automatically. Clearing the local GEO set is also valid:
-
-```bash
-curl -s -X POST "$API/dev/dispatch/reset"
-```
-
-After 60 seconds the rider UI offers **Raise fare**, **Keep searching**, or
-**Decline ride** while the request keeps searching. Raising the fare also makes
-drivers who previously declined eligible again immediately.
-
-### 6. Expiry, restart, and stale heartbeat
-
-- Create an offer, restart the API before 15 seconds elapse, and confirm the
-  scheduler expires it and offers the ride to the next candidate.
-- Stop one idle driver's heartbeat and wait longer than the 30-second freshness
-  threshold plus the heartbeat-sweep interval. `GET /drivers/me/offer` stays
-  empty and that driver is not matched.
-- Accept a ride, then let the heartbeat go stale. The heartbeat sweep must keep
-  the active ride's driver `BUSY`; the ride must remain `ACCEPTED`/
-  `IN_PROGRESS` and must not be cancelled or reassigned.
-
-## Documentation
-
-- [API reference](docs/API.md) — implemented endpoints, the full planned API
-  contract, the dispatch model, heartbeat freshness, error codes, and Prisma
-  data model.
-- [OpenAPI document](docs/openapi.yml) — OpenAPI 3.0 specification for the full
-  API, including implemented and planned endpoints. Import it into Bruno,
-  Postman, Insomnia, or Swagger UI.
-
-## Using the shared package
-
-Add types/constants in `packages/shared/src`, export from `index.ts`, then:
-
-```ts
-import type { Todo } from "@repo/shared";
-```
-
-`dev` runs `tsc --watch` on the shared package so changes flow to both apps.
-To add another app/package, create it under `apps/` or `packages/` and depend on
-`"@repo/shared": "*"`.
+- This README is a high-level full-project guide. For exact request/response contracts, use the API reference/OpenAPI spec.
+- Local Docker uses a PostGIS-enabled Postgres image; the current dispatch design primarily uses latitude/longitude fields and Redis GEO for nearby-driver lookup.
+- Realtime events improve UX, but clients should treat API/database state as authoritative.
