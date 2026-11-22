@@ -1,5 +1,7 @@
 import { apiRequest } from "./api-client"
 import type {
+  CreatePaymentResponse,
+  PaymentStatusResponse,
   PayoutAccountResponse,
   PayoutStatusResponse,
   PendingPaymentResponse,
@@ -8,6 +10,14 @@ import type {
 } from "./payment-types"
 
 export const paymentsApi = {
+  createIntent(rideId: string, token: string) {
+    return apiRequest<CreatePaymentResponse>("/payments", {
+      method: "POST",
+      body: { rideId },
+      token,
+    })
+  },
+
   pending(token: string) {
     return apiRequest<PendingPaymentResponse>("/payments/pending", { token })
   },
@@ -29,6 +39,12 @@ export const paymentsApi = {
 
   savedCard(token: string) {
     return apiRequest<SavedCardResponse>("/payments/card", { token })
+  },
+
+  get(paymentId: string, token: string) {
+    return apiRequest<PaymentStatusResponse>(`/payments/${paymentId}`, {
+      token,
+    })
   },
 
   createPayoutAccount(token: string) {
