@@ -25,6 +25,7 @@ out/
 build
 dist
 *.tsbuildinfo
+migrations
 
 
 # Debug
@@ -39,4 +40,4 @@ yarn-error.log*
 # Agents
 .agents
 .claude
-
+superpowers
