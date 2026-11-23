@@ -4,6 +4,9 @@ import path from "path"
 const nextConfig: NextConfig = {
   output: "standalone",
   transpilePackages: ["@repo/shared"],
+  experimental: {
+    agentUpgrade: "security",
+  },
   turbopack: {
     root: path.join(__dirname, "../.."),
   },
