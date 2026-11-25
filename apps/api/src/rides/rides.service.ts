@@ -335,18 +335,46 @@ export class RidesService {
     return mapRide(result.ride);
   }
 
-  async cancelRide(userId: string, rideId: string): Promise<Ride> {
+  async cancelRide(user: AuthUser, rideId: string): Promise<Ride> {
     const result = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.ride.findFirst({
-        where: { id: rideId, riderId: userId },
-        select: { status: true, driverId: true },
+        where: { id: rideId },
+        select: {
+          status: true,
+          riderId: true,
+          driverId: true,
+          driver: { select: { userId: true } },
+        },
       });
 
       if (!existing) {
         throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
       }
 
-      if (existing.status !== "REQUESTED" && existing.status !== "ACCEPTED") {
+      const isRider = existing.riderId === user.id;
+      const isAssignedDriver =
+        existing.driver?.userId === user.id ||
+        (user.role === "DRIVER" && existing.driverId !== null);
+
+      let actorIsDriver = false;
+      if (isRider) {
+        actorIsDriver = false;
+      } else if (user.role === "DRIVER") {
+        const driver = await tx.driver.findUnique({
+          where: { userId: user.id },
+          select: { id: true },
+        });
+        actorIsDriver = driver?.id === existing.driverId;
+      }
+
+      if (!isRider && !actorIsDriver) {
+        throw new DomainException(404, "RIDE_NOT_FOUND", "Ride not found");
+      }
+
+      const allowedStatuses: readonly ("REQUESTED" | "ACCEPTED")[] =
+        actorIsDriver ? ["ACCEPTED"] : ["REQUESTED", "ACCEPTED"];
+
+      if (!allowedStatuses.includes(existing.status as "REQUESTED" | "ACCEPTED")) {
         throw new DomainException(
           409,
           "INVALID_RIDE_STATUS",
@@ -378,17 +406,22 @@ export class RidesService {
         select: { id: true, driverId: true },
       });
 
+      const cancellationReason = actorIsDriver
+        ? "DRIVER_CANCELLED"
+        : "RIDER_CANCELLED";
+
       const updated = await tx.ride.updateMany({
         where: {
           id: rideId,
-          riderId: userId,
+          riderId: existing.riderId,
           status: existing.status,
           driverId: existing.driverId,
         },
         data: {
           status: "CANCELLED",
           cancelledAt: new Date(),
-          cancellationReason: "RIDER_CANCELLED",
+          cancellationReason,
+          cancelledById: user.id,
         },
       });
 

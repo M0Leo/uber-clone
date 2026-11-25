@@ -8,7 +8,7 @@ import { AppModule } from "./app.module";
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     rawBody: true,
-    logger: new ConsoleLogger({ json: true }),
+    logger: new ConsoleLogger({ colors: true, sorted: true }),
   });
   app.use(cookieParser());
   app.enableCors({

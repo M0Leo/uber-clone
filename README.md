@@ -114,11 +114,14 @@ flowchart TD
   F -->|Accept| G[Ride becomes ACCEPTED]
   F -->|Reject / timeout| H[Try next eligible driver]
   H --> E
+  B -->|Rider cancels| X[Ride becomes CANCELLED]
+  G -->|Rider or driver cancels| X
   G --> I[Driver arrives and starts ride]
   I --> J[Ride becomes IN_PROGRESS]
   J --> K[Ride becomes COMPLETED]
   K --> L[Payment is processed / recorded]
   L --> M[Rider and driver see final status]
+  X --> M
 ```
 
 ### Dispatch behavior (high level)

@@ -33,6 +33,7 @@ const ride: Ride = {
   completedAt: null,
   cancelledAt: null,
   cancellationReason: null,
+  cancelledById: null,
   rating: null,
   feedback: null,
   rider: {

@@ -79,12 +79,13 @@ model User {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  driver   Driver?
-  rides         Ride[]
-  payments      Payment[]
-  ratings       ratings[]
-  receipts      PaymentReceipt[]
-  notifications Notification[]
+  driver         Driver?
+  rides          Ride[]         @relation("RiderRides")
+  cancelledRides Ride[]         @relation("CancelledByUser")
+  payments       Payment[]
+  ratings        ratings[]
+  receipts       PaymentReceipt[]
+  notifications  Notification[]
 }
 
 model Driver {
@@ -153,6 +154,7 @@ model Ride {
   completedAt        DateTime?
   cancelledAt        DateTime?
   cancellationReason String?
+  cancelledById      String?   @db.Uuid
 
   rating   Int?
   feedback String?
@@ -160,12 +162,13 @@ model Ride {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  rider    User        @relation(fields: [riderId], references: [id])
-  driver   Driver?     @relation(fields: [driverId], references: [id])
-  offers   RideOffer[]
-  payments Payment[]
-  ratings  ratings[]
-  receipts PaymentReceipt[]
+  rider       User        @relation("RiderRides", fields: [riderId], references: [id])
+  cancelledBy User?       @relation("CancelledByUser", fields: [cancelledById], references: [id])
+  driver      Driver?     @relation(fields: [driverId], references: [id])
+  offers      RideOffer[]
+  payments    Payment[]
+  ratings     ratings[]
+  receipts    PaymentReceipt[]
 
   @@index([status, pickupLatitude, pickupLongitude])
   @@index([driverId, status])

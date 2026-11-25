@@ -216,11 +216,11 @@ export class RidesController {
 
   @Post(":rideId/cancel")
   @HttpCode(HttpStatus.OK)
-  @Roles("RIDER")
+  @Roles("RIDER", "DRIVER")
   cancelRide(
     @CurrentUser() user: AuthUser,
     @Param("rideId", new ParseUUIDPipe()) rideId: string,
   ): Promise<Ride> {
-    return this.ridesService.cancelRide(user.id, rideId);
+    return this.ridesService.cancelRide(user, rideId);
   }
 }

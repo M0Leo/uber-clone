@@ -139,6 +139,7 @@ function ride(overrides: Partial<Ride> = {}): Ride {
     completedAt: null,
     cancelledAt: null,
     cancellationReason: null,
+    cancelledById: null,
     rating: null,
     feedback: null,
     rider: {

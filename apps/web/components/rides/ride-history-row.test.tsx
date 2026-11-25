@@ -49,6 +49,7 @@ function ride(overrides: Partial<Ride> = {}): Ride {
     completedAt: "2026-11-08T14:30:00.000Z",
     cancelledAt: null,
     cancellationReason: null,
+    cancelledById: null,
     rating: null,
     feedback: null,
     rider: {

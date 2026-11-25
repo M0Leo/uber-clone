@@ -134,6 +134,7 @@ export function mapRide(ride: DriverRideRow): Ride {
     completedAt: ride.completedAt?.toISOString() ?? null,
     cancelledAt: ride.cancelledAt?.toISOString() ?? null,
     cancellationReason: ride.cancellationReason,
+    cancelledById: ride.cancelledById,
     rating: ride.rating,
     feedback: ride.feedback,
     rider: mapPublicUser(ride.rider),

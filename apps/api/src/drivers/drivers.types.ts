@@ -122,6 +122,7 @@ export interface Ride {
   completedAt: string | null;
   cancelledAt: string | null;
   cancellationReason: string | null;
+  cancelledById: string | null;
   rating: number | null;
   feedback: string | null;
   rider: ApiPublicUser;

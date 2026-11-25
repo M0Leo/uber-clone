@@ -263,7 +263,9 @@ describe("RidesService", () => {
     const { service, tx, locations } = createService();
     tx.ride.findFirst.mockResolvedValue({
       status: "ACCEPTED",
+      riderId: "rider-1",
       driverId: "driver-1",
+      driver: { userId: "driver-user-1" },
     });
     tx.driver.findUnique.mockResolvedValue({
       status: "IDLE",
@@ -277,7 +279,10 @@ describe("RidesService", () => {
       status: "CANCELLED",
     });
 
-    await service.cancelRide("rider-1", "ride-1");
+    await service.cancelRide(
+      { id: "rider-1", email: "rider@example.com", role: "RIDER" },
+      "ride-1",
+    );
 
     expect(locations.upsert).toHaveBeenCalledWith("driver-1", 30, 31);
   });

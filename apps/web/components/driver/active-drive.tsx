@@ -10,6 +10,7 @@ import {
   Navigation,
   Radio,
   RotateCcw,
+  X,
 } from "lucide-react"
 
 import { RideMap } from "@/components/app/ride-map"
@@ -20,6 +21,7 @@ import type { DriverLocationState } from "@/hooks/use-driver-location"
 import {
   useArrivalRoute,
   useArriveRide,
+  useCancelRide,
   useCompleteRide,
   useStartRide,
 } from "@/hooks/use-rides"
@@ -46,6 +48,7 @@ export function ActiveDrive({ ride, onCompleted }: ActiveDriveProps) {
   const arriveRide = useArriveRide()
   const startRide = useStartRide()
   const completeRide = useCompleteRide()
+  const cancelRide = useCancelRide()
   const [isCompletionOpen, setIsCompletionOpen] = useState(false)
   const [completion, setCompletion] = useState<RideCompletionResponse | null>(
     null
@@ -58,7 +61,9 @@ export function ActiveDrive({ ride, onCompleted }: ActiveDriveProps) {
       ? (arrivalRouteQuery.data?.route ?? null)
       : null
   const actionError =
-    mutationError(arriveRide.error) ?? mutationError(startRide.error)
+    mutationError(arriveRide.error) ??
+    mutationError(startRide.error) ??
+    mutationError(cancelRide.error)
 
   function openCompletion() {
     setCompletionError(null)
@@ -240,6 +245,23 @@ export function ActiveDrive({ ride, onCompleted }: ActiveDriveProps) {
                 >
                   Complete ride
                   <Flag aria-hidden="true" className="size-4" />
+                </Button>
+              )}
+
+              {ride.status === "ACCEPTED" && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => cancelRide.mutate(ride.id)}
+                  disabled={cancelRide.isPending}
+                  className="h-12 rounded-xl"
+                >
+                  {cancelRide.isPending ? (
+                    <Loader2 aria-hidden="true" className="size-4 animate-spin" />
+                  ) : (
+                    <X aria-hidden="true" className="size-4" />
+                  )}
+                  {cancelRide.isPending ? "Cancelling…" : "Cancel ride"}
                 </Button>
               )}
             </div>
