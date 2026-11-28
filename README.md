@@ -1,6 +1,10 @@
+
+
 # Uber Clone
 
 A full-stack ride-hailing monorepo built with NestJS, Next.js, PostgreSQL, Redis, and Socket.IO. The project supports rider and driver flows, realtime ride updates, dispatch matching, and Stripe-based payment flows.
+
+https://github.com/user-attachments/assets/fdb8b9bd-8647-4f12-8016-5f13b5a11035
 
 ## Overview
 
@@ -397,5 +401,4 @@ npm run typecheck -w web
 ## Notes
 
 - This README is a high-level full-project guide. For exact request/response contracts, use the API reference/OpenAPI spec.
-- Local Docker uses a PostGIS-enabled Postgres image; the current dispatch design primarily uses latitude/longitude fields and Redis GEO for nearby-driver lookup.
 - Realtime events improve UX, but clients should treat API/database state as authoritative.
